@@ -42,7 +42,7 @@ namespace ALADIN
                 return Result.Cancelled;
             }
 
-            int createdCount = 0;
+            int createdCount = 1000;
             int skippedCount = 0;
 
             using (Transaction transaction = new Transaction(document, "ALADIN - Draw wall centerlines"))
