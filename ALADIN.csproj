@@ -1,0 +1,98 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>ALADIN</AssemblyName>
+    <RootNamespace>ALADIN</RootNamespace>
+    <OutputType>Library</OutputType>
+    <UseWPF>true</UseWPF>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateTargetFrameworkAttribute>false</GenerateTargetFrameworkAttribute>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <Deterministic>true</Deterministic>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <Configurations>Debug2022;Debug2023;Debug2024;Debug2025;Release2022;Release2023;Release2024;Release2025</Configurations>
+    <Configuration Condition="'$(Configuration)' == ''">Debug2025</Configuration>
+    <RevitYear Condition="'$(RevitYear)' == '' and '$(Configuration)' == 'Debug2022'">2022</RevitYear>
+    <RevitYear Condition="'$(RevitYear)' == '' and '$(Configuration)' == 'Debug2023'">2023</RevitYear>
+    <RevitYear Condition="'$(RevitYear)' == '' and '$(Configuration)' == 'Debug2024'">2024</RevitYear>
+    <RevitYear Condition="'$(RevitYear)' == '' and '$(Configuration)' == 'Debug2025'">2025</RevitYear>
+    <RevitYear Condition="'$(RevitYear)' == '' and '$(Configuration)' == 'Release2022'">2022</RevitYear>
+    <RevitYear Condition="'$(RevitYear)' == '' and '$(Configuration)' == 'Release2023'">2023</RevitYear>
+    <RevitYear Condition="'$(RevitYear)' == '' and '$(Configuration)' == 'Release2024'">2024</RevitYear>
+    <RevitYear Condition="'$(RevitYear)' == '' and '$(Configuration)' == 'Release2025'">2025</RevitYear>
+    <RevitYear Condition="'$(RevitYear)' == ''">2025</RevitYear>
+    <TargetFramework Condition="'$(RevitYear)' == '2025'">net8.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(RevitYear)' != '2025'">net48</TargetFramework>
+    <BaseOutputPath>bin\$(Configuration)\$(RevitYear)\</BaseOutputPath>
+    <BaseOutputPath Condition="'$(Configuration)' == 'Debug2022'">D:\HTT\TIN_ADDIN\_debug\2022\</BaseOutputPath>
+    <BaseOutputPath Condition="'$(Configuration)' == 'Release2022'">D:\HTT\TIN_ADDIN\_debug\2022-release\</BaseOutputPath>
+    <BaseOutputPath Condition="'$(Configuration)' == 'Debug2025'">D:\HTT\TIN_ADDIN\_debug\2025\</BaseOutputPath>
+    <BaseOutputPath Condition="'$(Configuration)' == 'Release2025'">D:\HTT\TIN_ADDIN\_debug\2025-release\</BaseOutputPath>
+    <DefineConstants>$(DefineConstants);REVIT$(RevitYear)</DefineConstants>
+    <GenerateRuntimeConfigurationFiles Condition="'$(TargetFramework)' == 'net8.0-windows'">true</GenerateRuntimeConfigurationFiles>
+    <RevitInstallDir>C:\Program Files\Autodesk\Revit $(RevitYear)</RevitInstallDir>
+    <RevitApiPath>$(RevitInstallDir)\RevitAPI.dll</RevitApiPath>
+    <RevitApiUiPath>$(RevitInstallDir)\RevitAPIUI.dll</RevitApiUiPath>
+    <UserAddinDir>$(AppData)\Autodesk\Revit\Addins\$(RevitYear)</UserAddinDir>
+    <AddinManifestPath>$(UserAddinDir)\$(AssemblyName).addin</AddinManifestPath>
+    <AddinFullClassName>$(RootNamespace).App</AddinFullClassName>
+    <CommandFullClassName>$(RootNamespace).Command</CommandFullClassName>
+    <AddinId>0F9F62E4-56E3-468A-9C48-0E4C13D357A1</AddinId>
+    <VendorId>ALDN</VendorId>
+    <VendorDescription>ALADIN Revit add-in.</VendorDescription>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0-windows'">
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="RevitAPI">
+      <HintPath>$(RevitApiPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="RevitAPIUI">
+      <HintPath>$(RevitApiUiPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\**\*.*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+  <Target Name="ValidateRevitPaths" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(RevitApiPath)')" Text="Missing Revit API: $(RevitApiPath)" />
+    <Error Condition="!Exists('$(RevitApiUiPath)')" Text="Missing Revit API UI: $(RevitApiUiPath)" />
+  </Target>
+
+  <ItemGroup>
+    <AddinManifestLines Include="&lt;?xml version=&quot;1.0&quot; encoding=&quot;utf-8&quot; standalone=&quot;no&quot;?&gt;" />
+    <AddinManifestLines Include="&lt;RevitAddIns&gt;" />
+    <AddinManifestLines Include="  &lt;AddIn Type=&quot;Application&quot;&gt;" />
+    <AddinManifestLines Include="    &lt;Name&gt;$(AssemblyName)&lt;/Name&gt;" />
+    <AddinManifestLines Include="    &lt;Assembly&gt;$(TargetPath)&lt;/Assembly&gt;" />
+    <AddinManifestLines Include="    &lt;AddInId&gt;$(AddinId)&lt;/AddInId&gt;" />
+    <AddinManifestLines Include="    &lt;FullClassName&gt;$(AddinFullClassName)&lt;/FullClassName&gt;" />
+    <AddinManifestLines Include="    &lt;VendorId&gt;$(VendorId)&lt;/VendorId&gt;" />
+    <AddinManifestLines Include="    &lt;VendorDescription&gt;$(VendorDescription)&lt;/VendorDescription&gt;" />
+    <AddinManifestLines Include="  &lt;/AddIn&gt;" />
+    <AddinManifestLines Include="&lt;/RevitAddIns&gt;" />
+  </ItemGroup>
+
+  <Target Name="WriteAddinManifest" AfterTargets="Build">
+    <MakeDir Directories="$(UserAddinDir)" />
+    <WriteLinesToFile File="$(AddinManifestPath)" Lines="@(AddinManifestLines)" Overwrite="true" Encoding="UTF-8" />
+    <Message Importance="high" Text="Installed add-in manifest: $(AddinManifestPath)" />
+  </Target>
+</Project>
