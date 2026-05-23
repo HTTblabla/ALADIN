@@ -38,7 +38,7 @@ namespace ALADIN
             HashSet<string> excludeKeys = dialog.ExcludeDiameterKeys;
             HashSet<string> supportKeys = dialog.SupportDiameterKeys;
 
-            List<Rebar> mainRebars    = new List<Rebar>();
+            List<Rebar> mainRebars = new List<Rebar>();
             List<Rebar> supportRebars = new List<Rebar>();
 
             foreach (Rebar rebar in allRebars)
@@ -108,7 +108,7 @@ namespace ALADIN
             Dictionary<string, DiameterEntry> map = new Dictionary<string, DiameterEntry>();
             foreach (Rebar rebar in rebars)
             {
-                string key   = GetDiameterKey(rebar);
+                string key = GetDiameterKey(rebar);
                 string label = GetDiameterLabel(document, rebar);
                 if (!string.IsNullOrWhiteSpace(key) && !map.ContainsKey(key))
                     map[key] = new DiameterEntry(key, label);
@@ -219,7 +219,7 @@ namespace ALADIN
             if (!TryGetPrimaryEndpoints(endpoints, out startPoint, out endPoint))
                 return null;
 
-            XYZ axis     = endPoint - startPoint;
+            XYZ axis = endPoint - startPoint;
             XYZ planAxis = new XYZ(axis.X, axis.Y, 0.0);
             if (planAxis.GetLength() < GeometryTolerance)
                 return null;
@@ -227,17 +227,17 @@ namespace ALADIN
             XYZ direction = planAxis.Normalize();
             if (ShouldFlip(direction))
             {
-                direction  = direction.Negate();
-                XYZ swap   = startPoint;
+                direction = direction.Negate();
+                XYZ swap = startPoint;
                 startPoint = endPoint;
-                endPoint   = swap;
+                endPoint = swap;
             }
 
             // Key gồm vị trí Z để phân biệt các hàng nằm ở cao độ khác nhau
             XYZ startPlan = ProjectToPlan(startPoint);
-            XYZ endPlan   = ProjectToPlan(endPoint);
-            XYZ vector    = endPlan - startPlan;
-            double vLen   = vector.GetLength();
+            XYZ endPlan = ProjectToPlan(endPoint);
+            XYZ vector = endPlan - startPlan;
+            double vLen = vector.GetLength();
             vector = vLen < GeometryTolerance ? XYZ.Zero : vector.Normalize();
 
             string rowKey = string.Join("|",
@@ -301,19 +301,20 @@ namespace ALADIN
 
             // Tọa độ local Y = hình chiếu điểm lên trục dọc thanh
             double startLocalY = startPoint.X * dir.X + startPoint.Y * dir.Y;
-            double endLocalY   = endPoint.X   * dir.X + endPoint.Y   * dir.Y;
+            double endLocalY = endPoint.X * dir.X + endPoint.Y * dir.Y;
 
             double minY = Math.Min(startLocalY, endLocalY);
             double maxY = Math.Max(startLocalY, endLocalY);
 
-            // Key: số hiệu + vị trí dọc thanh (minY, maxY) + hình dạng geometry
-            // → Không xét local X, không xét Z
-            // → Copy dọc (Z khác) hoặc copy ngang vuông góc (X khác) → cùng nhóm
+            // Key: số hiệu + vị trí dọc thanh (minY, maxY) + chiều dài các đoạn
+            // → Không xét local X, không xét Z, không xét hướng hook
+            // → Copy dọc (Z khác), copy ngang vuông góc (X khác),
+            //   hook quay ngược → vẫn cùng nhóm
             string rowKey = string.Join("|",
                 rebarNumber,
                 Quantize(minY),
                 Quantize(maxY),
-                BuildGeometrySignature(curves));
+                BuildSupportGeometrySignature(curves));
 
             return new RebarDescriptor(rebar, rowKey);
         }
@@ -335,7 +336,7 @@ namespace ALADIN
         private static bool TryGetPrimaryEndpoints(IList<XYZ> points, out XYZ startPoint, out XYZ endPoint)
         {
             startPoint = XYZ.Zero;
-            endPoint   = XYZ.Zero;
+            endPoint = XYZ.Zero;
             if (points.Count < 2) return false;
 
             double maxDistance = 0.0;
@@ -344,13 +345,13 @@ namespace ALADIN
                 XYZ aPlan = new XYZ(points[i].X, points[i].Y, 0.0);
                 for (int j = i + 1; j < points.Count; j++)
                 {
-                    XYZ bPlan   = new XYZ(points[j].X, points[j].Y, 0.0);
+                    XYZ bPlan = new XYZ(points[j].X, points[j].Y, 0.0);
                     double dist = aPlan.DistanceTo(bPlan);
                     if (dist > maxDistance)
                     {
                         maxDistance = dist;
-                        startPoint  = points[i];
-                        endPoint    = points[j];
+                        startPoint = points[i];
+                        endPoint = points[j];
                     }
                 }
             }
@@ -370,9 +371,9 @@ namespace ALADIN
             List<string> parts = new List<string>();
             foreach (Curve curve in curves)
             {
-                XYZ seg   = ProjectToPlan(curve.GetEndPoint(1)) - ProjectToPlan(curve.GetEndPoint(0));
+                XYZ seg = ProjectToPlan(curve.GetEndPoint(1)) - ProjectToPlan(curve.GetEndPoint(0));
                 double len = seg.GetLength();
-                XYZ norm  = XYZ.Zero;
+                XYZ norm = XYZ.Zero;
                 if (len >= GeometryTolerance)
                 {
                     norm = seg.Normalize();
@@ -383,6 +384,20 @@ namespace ALADIN
                 parts.Add(Quantize(len));
                 parts.Add(Quantize(norm.X));
                 parts.Add(Quantize(norm.Y));
+            }
+            parts.Sort(StringComparer.Ordinal);
+            return string.Join(";", parts);
+        }
+
+        // Geometry signature cho thép giá: chỉ dùng chiều dài, bỏ hướng
+        // → hook quay ngược chiều vẫn cùng nhóm
+        private static string BuildSupportGeometrySignature(IEnumerable<Curve> curves)
+        {
+            List<string> parts = new List<string>();
+            foreach (Curve curve in curves)
+            {
+                parts.Add(curve.GetType().Name);
+                parts.Add(Quantize(curve.Length));
             }
             parts.Sort(StringComparer.Ordinal);
             return string.Join(";", parts);
@@ -402,8 +417,8 @@ namespace ALADIN
             switch (parameter.StorageType)
             {
                 case StorageType.Integer: return parameter.Set(count);
-                case StorageType.Double:  return parameter.Set((double)count);
-                case StorageType.String:  return parameter.Set(count.ToString(CultureInfo.InvariantCulture));
+                case StorageType.Double: return parameter.Set((double)count);
+                case StorageType.String: return parameter.Set(count.ToString(CultureInfo.InvariantCulture));
                 default: return false;
             }
         }
@@ -431,7 +446,7 @@ namespace ALADIN
         {
             public RebarDescriptor(Rebar rebar, string rowKey)
             { Rebar = rebar; RowKey = rowKey; }
-            public Rebar  Rebar  { get; }
+            public Rebar Rebar { get; }
             public string RowKey { get; }
         }
     }
@@ -443,7 +458,7 @@ namespace ALADIN
     public class DiameterEntry
     {
         public DiameterEntry(string key, string label) { Key = key; Label = label; }
-        public string Key   { get; }
+        public string Key { get; }
         public string Label { get; }
         public override string ToString() => Label;
     }
@@ -465,47 +480,65 @@ namespace ALADIN
 
         public RebarRoleDialog(List<DiameterEntry> entries)
         {
-            this.Text            = "ALADIN – Phân loại Rebar";
-            this.Width           = 520;
-            this.Height          = 400;
+            this.Text = "ALADIN – Phân loại Rebar";
+            this.Width = 520;
+            this.Height = 400;
             this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
-            this.MaximizeBox     = false;
-            this.MinimizeBox     = false;
-            this.StartPosition   = System.Windows.Forms.FormStartPosition.CenterScreen;
-            this.Font            = new System.Drawing.Font("Segoe UI", 9f);
+            this.MaximizeBox = false;
+            this.MinimizeBox = false;
+            this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
+            this.Font = new System.Drawing.Font("Segoe UI", 9f);
 
             var lblExclude = new System.Windows.Forms.Label
             {
-                Text   = "Stirrup / Đai\n(bỏ qua hoàn toàn)",
-                Left   = 12,  Top = 10, Width = 220, Height = 36,
-                Font   = new System.Drawing.Font("Segoe UI", 9f, System.Drawing.FontStyle.Bold)
+                Text = "Stirrup / Đai\n(bỏ qua hoàn toàn)",
+                Left = 12,
+                Top = 10,
+                Width = 220,
+                Height = 36,
+                Font = new System.Drawing.Font("Segoe UI", 9f, System.Drawing.FontStyle.Bold)
             };
             var lblSupport = new System.Windows.Forms.Label
             {
-                Text   = "Thép giá\n(đếm copy ngang + dọc)",
-                Left   = 270, Top = 10, Width = 220, Height = 36,
-                Font   = new System.Drawing.Font("Segoe UI", 9f, System.Drawing.FontStyle.Bold)
+                Text = "Thép giá\n(đếm copy ngang + dọc)",
+                Left = 270,
+                Top = 10,
+                Width = 220,
+                Height = 36,
+                Font = new System.Drawing.Font("Segoe UI", 9f, System.Drawing.FontStyle.Bold)
             };
             var lblNote = new System.Windows.Forms.Label
             {
-                Text      = "Diameter không chọn ở cột nào → tự động là thép chính (đếm theo hàng).",
-                Left      = 12, Top = 48, Width = 480, Height = 18,
+                Text = "Diameter không chọn ở cột nào → tự động là thép chính (đếm theo hàng).",
+                Left = 12,
+                Top = 48,
+                Width = 480,
+                Height = 18,
                 ForeColor = System.Drawing.Color.Gray
             };
             var sep = new System.Windows.Forms.Label
             {
                 BorderStyle = System.Windows.Forms.BorderStyle.Fixed3D,
-                Left = 256, Top = 52, Width = 2, Height = 280
+                Left = 256,
+                Top = 52,
+                Width = 2,
+                Height = 280
             };
 
             _excludeList = new System.Windows.Forms.CheckedListBox
             {
-                Left = 12,  Top = 70, Width = 238, Height = 262,
+                Left = 12,
+                Top = 70,
+                Width = 238,
+                Height = 262,
                 CheckOnClick = true
             };
             _supportList = new System.Windows.Forms.CheckedListBox
             {
-                Left = 264, Top = 70, Width = 226, Height = 262,
+                Left = 264,
+                Top = 70,
+                Width = 226,
+                Height = 262,
                 CheckOnClick = true
             };
 
@@ -517,15 +550,22 @@ namespace ALADIN
 
             _btnOk = new System.Windows.Forms.Button
             {
-                Text = "OK", Left = 310, Top = 342, Width = 80, Height = 28
+                Text = "OK",
+                Left = 310,
+                Top = 342,
+                Width = 80,
+                Height = 28
             };
             _btnOk.Click += OnOkClick;
 
             _btnCancel = new System.Windows.Forms.Button
             {
-                Text         = "Cancel",
+                Text = "Cancel",
                 DialogResult = System.Windows.Forms.DialogResult.Cancel,
-                Left = 404, Top = 342, Width = 86, Height = 28
+                Left = 404,
+                Top = 342,
+                Width = 86,
+                Height = 28
             };
 
             this.AcceptButton = _btnOk;
@@ -563,7 +603,7 @@ namespace ALADIN
 
             ExcludeDiameterKeys = excludeKeys;
             SupportDiameterKeys = supportKeys;
-            this.DialogResult   = System.Windows.Forms.DialogResult.OK;
+            this.DialogResult = System.Windows.Forms.DialogResult.OK;
         }
     }
 }
