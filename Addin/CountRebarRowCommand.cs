@@ -282,38 +282,61 @@ namespace ALADIN
             if (curves.Count == 0)
                 return null;
 
-            List<XYZ> endpoints = new List<XYZ>();
+            // Xác định trục chính từ đoạn curve dài nhất (main body, không phải hook)
+            // → Hook thường ngắn hơn nên không ảnh hưởng đến hướng trục
+            Curve longestCurve = null;
+            double longestLength = 0.0;
             foreach (Curve curve in curves)
             {
-                endpoints.Add(curve.GetEndPoint(0));
-                endpoints.Add(curve.GetEndPoint(1));
+                if (curve.Length > longestLength)
+                {
+                    longestLength = curve.Length;
+                    longestCurve = curve;
+                }
             }
 
-            XYZ startPoint, endPoint;
-            if (!TryGetPrimaryEndpoints(endpoints, out startPoint, out endPoint))
+            if (longestCurve == null)
                 return null;
 
-            // Direction dọc thanh (chiếu xuống mặt bằng)
-            XYZ dir = ProjectToPlan(endPoint - startPoint);
-            if (dir.GetLength() < GeometryTolerance)
+            // Hướng trục chính chiếu xuống mặt bằng
+            XYZ axisStart = longestCurve.GetEndPoint(0);
+            XYZ axisEnd = longestCurve.GetEndPoint(1);
+            XYZ axisDir = ProjectToPlan(axisEnd - axisStart);
+
+            if (axisDir.GetLength() < GeometryTolerance)
                 return null;
-            dir = dir.Normalize();
 
-            // Tọa độ local Y = hình chiếu điểm lên trục dọc thanh
-            double startLocalY = startPoint.X * dir.X + startPoint.Y * dir.Y;
-            double endLocalY = endPoint.X * dir.X + endPoint.Y * dir.Y;
+            axisDir = axisDir.Normalize();
 
-            double minY = Math.Min(startLocalY, endLocalY);
-            double maxY = Math.Max(startLocalY, endLocalY);
+            // Chuẩn hóa hướng để nhất quán
+            if (ShouldFlip(axisDir))
+                axisDir = axisDir.Negate();
 
-            // Key: số hiệu + vị trí dọc thanh (minY, maxY) + chiều dài các đoạn
-            // → Không xét local X, không xét Z, không xét hướng hook
-            // → Copy dọc (Z khác), copy ngang vuông góc (X khác),
-            //   hook quay ngược → vẫn cùng nhóm
+            // Chiếu tất cả endpoints lên trục chính → lấy min/max local X
+            // → Xác định span của thanh dọc theo trục
+            // → Bỏ qua local Y (vuông góc) và Z
+            double minLocalX = double.MaxValue;
+            double maxLocalX = double.MinValue;
+
+            foreach (Curve curve in curves)
+            {
+                foreach (XYZ pt in new[] { curve.GetEndPoint(0), curve.GetEndPoint(1) })
+                {
+                    double localX = pt.X * axisDir.X + pt.Y * axisDir.Y;
+                    if (localX < minLocalX) minLocalX = localX;
+                    if (localX > maxLocalX) maxLocalX = localX;
+                }
+            }
+
+            // Key: số hiệu + span dọc trục (minX, maxX) + geometry (chỉ length)
+            // → Copy vuông góc (Y khác) → cùng nhóm ✓
+            // → Copy xuống (Z khác)     → cùng nhóm ✓
+            // → Copy dọc trục (X khác)  → khác nhóm ✓
+            // → Hook ngược chiều        → cùng nhóm ✓
             string rowKey = string.Join("|",
                 rebarNumber,
-                Quantize(minY),
-                Quantize(maxY),
+                Quantize(minLocalX),
+                Quantize(maxLocalX),
                 BuildSupportGeometrySignature(curves));
 
             return new RebarDescriptor(rebar, rowKey);
