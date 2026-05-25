@@ -37,7 +37,7 @@
     <RevitInstallDir>C:\Program Files\Autodesk\Revit $(RevitYear)</RevitInstallDir>
     <RevitApiPath>$(RevitInstallDir)\RevitAPI.dll</RevitApiPath>
     <RevitApiUiPath>$(RevitInstallDir)\RevitAPIUI.dll</RevitApiUiPath>
-    <UserAddinDir>$(AppData)\Autodesk\Revit\Addins\$(RevitYear)</UserAddinDir>
+	  <UserAddinDir>D:\HTT\TIN_ADDIN\_debug\$(RevitYear)</UserAddinDir>
     <AddinManifestPath>$(UserAddinDir)\$(AssemblyName).addin</AddinManifestPath>
     <AddinFullClassName>$(RootNamespace).App</AddinFullClassName>
     <CommandFullClassName>$(RootNamespace).Command</CommandFullClassName>
