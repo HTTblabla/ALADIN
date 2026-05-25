@@ -96,6 +96,30 @@ namespace ALADIN
                 $"\nSupport bar groups: {supportCounts.Count}" +
                 (skippedCount > 0 ? $"\nSkipped {skippedCount} rebar(s)." : string.Empty));
 
+            // Show debug table for support rebars
+            List<SupportDebugEntry> debugEntries = new List<SupportDebugEntry>();
+            foreach (RebarDescriptor descriptor in supportDescriptors)
+            {
+                supportCounts.TryGetValue(descriptor.RowKey, out int cnt);
+                debugEntries.Add(new SupportDebugEntry
+                {
+                    RebarNumber = GetRebarNumber(descriptor.Rebar),
+                    ElementId = descriptor.Rebar.Id.IntegerValue.ToString(),
+                    RowKey = descriptor.RowKey,
+                    MinLocalX = Math.Round(descriptor.MinLocalX * 304.8, 1).ToString("F1") + " mm",
+                    MaxLocalX = Math.Round(descriptor.MaxLocalX * 304.8, 1).ToString("F1") + " mm",
+                    StartXYZ = $"({Math.Round(descriptor.StartXYZ.X * 304.8, 0)}, {Math.Round(descriptor.StartXYZ.Y * 304.8, 0)}, {Math.Round(descriptor.StartXYZ.Z * 304.8, 0)})",
+                    EndXYZ = $"({Math.Round(descriptor.EndXYZ.X * 304.8, 0)}, {Math.Round(descriptor.EndXYZ.Y * 304.8, 0)}, {Math.Round(descriptor.EndXYZ.Z * 304.8, 0)})",
+                    Count = cnt
+                });
+            }
+
+            if (debugEntries.Count > 0)
+            {
+                SupportDebugDialog debugDialog = new SupportDebugDialog(debugEntries);
+                debugDialog.ShowDialog();
+            }
+
             return updatedCount > 0 ? Result.Succeeded : Result.Cancelled;
         }
 
@@ -282,42 +306,38 @@ namespace ALADIN
             if (curves.Count == 0)
                 return null;
 
-            // Xác định trục chính từ đoạn curve dài nhất (main body, không phải hook)
-            // → Hook thường ngắn hơn nên không ảnh hưởng đến hướng trục
-            Curve longestCurve = null;
-            double longestLength = 0.0;
+            // Tìm thân chính = curve có planLen (chiều dài chiếu XY) lớn nhất
+            // → Thân chính nằm ngang → planLen lớn
+            // → Hook thẳng đứng 90° → planLen ≈ 0
+            // → Arc transition → planLen nhỏ hơn thân chính
+            Curve mainCurve = null;
+            double maxPlanLen = 0.0;
             foreach (Curve curve in curves)
             {
-                if (curve.Length > longestLength)
+                XYZ s = curve.GetEndPoint(0);
+                XYZ e = curve.GetEndPoint(1);
+                double pLen = ProjectToPlan(e - s).GetLength();
+                if (pLen > maxPlanLen)
                 {
-                    longestLength = curve.Length;
-                    longestCurve = curve;
+                    maxPlanLen = pLen;
+                    mainCurve = curve;
                 }
             }
 
-            if (longestCurve == null)
+            if (mainCurve == null)
                 return null;
 
             // Hướng trục chính chiếu xuống mặt bằng
-            XYZ axisStart = longestCurve.GetEndPoint(0);
-            XYZ axisEnd = longestCurve.GetEndPoint(1);
-            XYZ axisDir = ProjectToPlan(axisEnd - axisStart);
-
+            XYZ axisDir = ProjectToPlan(mainCurve.GetEndPoint(1) - mainCurve.GetEndPoint(0));
             if (axisDir.GetLength() < GeometryTolerance)
                 return null;
-
             axisDir = axisDir.Normalize();
-
-            // Chuẩn hóa hướng để nhất quán
             if (ShouldFlip(axisDir))
                 axisDir = axisDir.Negate();
 
-            // Chiếu tất cả endpoints lên trục chính → lấy min/max local X
-            // → Xác định span của thanh dọc theo trục
-            // → Bỏ qua local Y (vuông góc) và Z
+            // Chiếu tất cả endpoints lên trục chính → lấy mid + span
             double minLocalX = double.MaxValue;
             double maxLocalX = double.MinValue;
-
             foreach (Curve curve in curves)
             {
                 foreach (XYZ pt in new[] { curve.GetEndPoint(0), curve.GetEndPoint(1) })
@@ -328,18 +348,19 @@ namespace ALADIN
                 }
             }
 
-            // Key: số hiệu + span dọc trục (minX, maxX) + geometry (chỉ length)
-            // → Copy vuông góc (Y khác) → cùng nhóm ✓
-            // → Copy xuống (Z khác)     → cùng nhóm ✓
-            // → Copy dọc trục (X khác)  → khác nhóm ✓
-            // → Hook ngược chiều        → cùng nhóm ✓
+            double midLocalX = (minLocalX + maxLocalX) / 2.0;
+            double span = maxLocalX - minLocalX;
+
             string rowKey = string.Join("|",
                 rebarNumber,
-                Quantize(minLocalX),
-                Quantize(maxLocalX),
+                Quantize(midLocalX),
+                Quantize(span),
                 BuildSupportGeometrySignature(curves));
 
-            return new RebarDescriptor(rebar, rowKey);
+            XYZ dbgStart = mainCurve.GetEndPoint(0);
+            XYZ dbgEnd = mainCurve.GetEndPoint(1);
+
+            return new RebarDescriptor(rebar, rowKey, minLocalX, maxLocalX, dbgStart, dbgEnd);
         }
 
         // ----------------------------------------------------------------
@@ -467,11 +488,40 @@ namespace ALADIN
 
         private class RebarDescriptor
         {
-            public RebarDescriptor(Rebar rebar, string rowKey)
-            { Rebar = rebar; RowKey = rowKey; }
+            public RebarDescriptor(Rebar rebar, string rowKey,
+                double minLocalX = 0, double maxLocalX = 0,
+                XYZ startXYZ = null, XYZ endXYZ = null)
+            {
+                Rebar = rebar;
+                RowKey = rowKey;
+                MinLocalX = minLocalX;
+                MaxLocalX = maxLocalX;
+                StartXYZ = startXYZ ?? XYZ.Zero;
+                EndXYZ = endXYZ ?? XYZ.Zero;
+            }
             public Rebar Rebar { get; }
             public string RowKey { get; }
+            public double MinLocalX { get; }
+            public double MaxLocalX { get; }
+            public XYZ StartXYZ { get; }
+            public XYZ EndXYZ { get; }
         }
+    }
+
+    // ====================================================================
+    // Debug result class
+    // ====================================================================
+
+    public class SupportDebugEntry
+    {
+        public string RebarNumber { get; set; }
+        public string ElementId { get; set; }
+        public string RowKey { get; set; }
+        public string MinLocalX { get; set; }
+        public string MaxLocalX { get; set; }
+        public string StartXYZ { get; set; }
+        public string EndXYZ { get; set; }
+        public int Count { get; set; }
     }
 
     // ====================================================================
@@ -629,4 +679,77 @@ namespace ALADIN
             this.DialogResult = System.Windows.Forms.DialogResult.OK;
         }
     }
+
+    // ====================================================================
+    // Debug dialog: bảng so sánh tọa độ support rebar
+    // ====================================================================
+
+    public class SupportDebugDialog : System.Windows.Forms.Form
+    {
+        public SupportDebugDialog(List<SupportDebugEntry> entries)
+        {
+            this.Text = "ALADIN – Support Bar Debug";
+            this.Width = 1100;
+            this.Height = 500;
+            this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
+            this.Font = new System.Drawing.Font("Consolas", 8.5f);
+
+            var grid = new System.Windows.Forms.DataGridView
+            {
+                Dock = System.Windows.Forms.DockStyle.Fill,
+                ReadOnly = true,
+                AllowUserToAddRows = false,
+                AllowUserToDeleteRows = false,
+                RowHeadersVisible = false,
+                AutoSizeColumnsMode = System.Windows.Forms.DataGridViewAutoSizeColumnsMode.AllCells,
+                SelectionMode = System.Windows.Forms.DataGridViewSelectionMode.FullRowSelect
+            };
+
+            grid.Columns.Add("RebarNumber", "Rebar #");
+            grid.Columns.Add("ElementId", "Element ID");
+            grid.Columns.Add("MinLocalX", "MinLocalX");
+            grid.Columns.Add("MaxLocalX", "MaxLocalX");
+            grid.Columns.Add("StartXYZ", "Start XYZ (mm)");
+            grid.Columns.Add("EndXYZ", "End XYZ (mm)");
+            grid.Columns.Add("Count", "Count");
+            grid.Columns.Add("RowKey", "RowKey");
+
+            foreach (SupportDebugEntry e in entries)
+            {
+                grid.Rows.Add(
+                    e.RebarNumber,
+                    e.ElementId,
+                    e.MinLocalX,
+                    e.MaxLocalX,
+                    e.StartXYZ,
+                    e.EndXYZ,
+                    e.Count,
+                    e.RowKey);
+            }
+
+            // Tô màu theo Count để dễ phân biệt nhóm
+            grid.CellFormatting += (s, ev) =>
+            {
+                if (ev.RowIndex < 0) return;
+                var row = grid.Rows[ev.RowIndex];
+                int cnt = 0;
+                int.TryParse(row.Cells["Count"].Value?.ToString(), out cnt);
+                row.DefaultCellStyle.BackColor = cnt > 1
+                    ? System.Drawing.Color.LightGreen
+                    : System.Drawing.Color.MistyRose;
+            };
+
+            var btnClose = new System.Windows.Forms.Button
+            {
+                Text = "Close",
+                Dock = System.Windows.Forms.DockStyle.Bottom,
+                Height = 30
+            };
+            btnClose.Click += (s, e2) => this.Close();
+
+            this.Controls.Add(grid);
+            this.Controls.Add(btnClose);
+        }
+    }
+
 }
