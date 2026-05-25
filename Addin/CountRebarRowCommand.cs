@@ -1,9 +1,7 @@
-```csharp
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Windows.Forms;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Structure;
@@ -14,7 +12,7 @@ namespace ALADIN
     [Transaction(TransactionMode.Manual)]
     public class CountRebarRowCommand : IExternalCommand
     {
-        private const double GeometryTolerance = 0.00328084; // 1 mm in feet
+        private const double GeometryTolerance = 0.00328084;
         private const string CountParameterName = "count";
 
         public Result Execute(
@@ -22,748 +20,631 @@ namespace ALADIN
             ref string message,
             ElementSet elements)
         {
-            UIDocument uiDocument =
+            UIDocument uiDoc =
                 commandData.Application.ActiveUIDocument;
 
-            Document document = uiDocument.Document;
+            Document doc =
+                uiDoc.Document;
 
-            List<Rebar> allRebars =
-                CollectTargetRebars(document, uiDocument);
+            List<Rebar> rebars =
+                CollectTargetRebars(doc, uiDoc);
 
-            if (allRebars.Count == 0)
+            if (rebars.Count == 0)
             {
                 TaskDialog.Show(
                     "ALADIN",
-                    "Select one or more rebar elements before running Count Rebar Row.");
+                    "Select rebar first.");
 
                 return Result.Cancelled;
             }
 
-            List<DiameterEntry> availableDiameters =
-                GetAvailableDiameters(document, allRebars);
+            List<DiameterEntry> diameters =
+                GetAvailableDiameters(doc, rebars);
 
             RebarRoleDialog dialog =
-                new RebarRoleDialog(availableDiameters);
+                new RebarRoleDialog(diameters);
 
-            if (dialog.ShowDialog() != DialogResult.OK)
-                return Result.Cancelled;
-
-            HashSet<string> excludeKeys =
-                dialog.ExcludeDiameterKeys;
-
-            HashSet<string> supportKeys =
-                dialog.SupportDiameterKeys;
-
-            List<Rebar> mainRebars = new List<Rebar>();
-            List<Rebar> supportRebars = new List<Rebar>();
-
-            foreach (Rebar rebar in allRebars)
+            if (dialog.ShowDialog() !=
+                System.Windows.Forms.DialogResult.OK)
             {
-                string dKey = GetDiameterKey(rebar);
-
-                if (excludeKeys.Contains(dKey))
-                    continue;
-
-                if (supportKeys.Contains(dKey))
-                    supportRebars.Add(rebar);
-                else
-                    mainRebars.Add(rebar);
+                return Result.Cancelled;
             }
 
-            // MAIN
-            List<RebarDescriptor> mainDescriptors =
-                BuildMainDescriptors(mainRebars);
+            HashSet<string> exclude =
+                dialog.ExcludeDiameterKeys;
+
+            HashSet<string> support =
+                dialog.SupportDiameterKeys;
+
+            List<Rebar> mainBars =
+                new List<Rebar>();
+
+            List<Rebar> supportBars =
+                new List<Rebar>();
+
+            foreach (Rebar rb in rebars)
+            {
+                string key =
+                    GetDiameterKey(rb);
+
+                if (exclude.Contains(key))
+                    continue;
+
+                if (support.Contains(key))
+                    supportBars.Add(rb);
+                else
+                    mainBars.Add(rb);
+            }
+
+            List<RebarDescriptor> mainDesc =
+                BuildMainDescriptors(mainBars);
 
             Dictionary<string, int> mainCounts =
-                mainDescriptors
+                mainDesc
                 .GroupBy(x => x.RowKey)
-                .ToDictionary(g => g.Key, g => g.Count());
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.Count());
 
-            // SUPPORT
-            List<RebarDescriptor> supportDescriptors =
-                BuildSupportDescriptors(supportRebars);
+            List<RebarDescriptor> supportDesc =
+                BuildSupportDescriptors(supportBars);
 
             Dictionary<string, int> supportCounts =
-                supportDescriptors
+                supportDesc
                 .GroupBy(x => x.RowKey)
-                .ToDictionary(g => g.Key, g => g.Count());
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.Count());
 
-            int updatedCount = 0;
-            int skippedCount = 0;
-
-            using (Transaction transaction =
-                new Transaction(document, "ALADIN - Count rebar rows"))
+            using (Transaction t =
+                new Transaction(doc, "ALADIN Count"))
             {
-                transaction.Start();
+                t.Start();
 
-                foreach (RebarDescriptor descriptor in mainDescriptors)
+                foreach (RebarDescriptor d in mainDesc)
                 {
-                    if (!mainCounts.TryGetValue(
-                        descriptor.RowKey,
-                        out int count))
+                    if (mainCounts.TryGetValue(
+                        d.RowKey,
+                        out int cnt))
                     {
-                        skippedCount++;
-                        continue;
+                        TryWriteCount(
+                            d.Rebar,
+                            cnt);
                     }
-
-                    if (TryWriteCount(descriptor.Rebar, count))
-                        updatedCount++;
-                    else
-                        skippedCount++;
                 }
 
-                foreach (RebarDescriptor descriptor in supportDescriptors)
+                foreach (RebarDescriptor d in supportDesc)
                 {
-                    if (!supportCounts.TryGetValue(
-                        descriptor.RowKey,
-                        out int count))
+                    if (supportCounts.TryGetValue(
+                        d.RowKey,
+                        out int cnt))
                     {
-                        skippedCount++;
-                        continue;
+                        TryWriteCount(
+                            d.Rebar,
+                            cnt);
                     }
-
-                    if (TryWriteCount(descriptor.Rebar, count))
-                        updatedCount++;
-                    else
-                        skippedCount++;
                 }
 
-                transaction.Commit();
+                t.Commit();
             }
 
             TaskDialog.Show(
                 "ALADIN",
-                $"Updated parameter '{CountParameterName}' for {updatedCount} rebar(s)." +
-                $"\nMain rebar groups: {mainCounts.Count}" +
-                $"\nSupport bar groups: {supportCounts.Count}" +
-                (skippedCount > 0
-                    ? $"\nSkipped {skippedCount} rebar(s)."
-                    : string.Empty));
+                $"Main groups: {mainCounts.Count}\n" +
+                $"Support groups: {supportCounts.Count}");
 
-            return updatedCount > 0
-                ? Result.Succeeded
-                : Result.Cancelled;
+            return Result.Succeeded;
         }
 
-        // ================================================================
-        // MAIN REBAR
-        // ================================================================
+        // ======================================================
+        // MAIN
+        // ======================================================
 
-        private static List<RebarDescriptor> BuildMainDescriptors(
-            IEnumerable<Rebar> rebars)
+        private static List<RebarDescriptor>
+            BuildMainDescriptors(
+                IEnumerable<Rebar> rebars)
         {
-            List<RebarDescriptor> descriptors =
+            List<RebarDescriptor> list =
                 new List<RebarDescriptor>();
 
-            foreach (Rebar rebar in rebars)
+            foreach (Rebar rb in rebars)
             {
-                RebarDescriptor descriptor =
-                    TryCreateMainDescriptor(rebar);
+                RebarDescriptor d =
+                    TryCreateMainDescriptor(rb);
 
-                if (descriptor != null)
-                    descriptors.Add(descriptor);
+                if (d != null)
+                    list.Add(d);
             }
-
-            return descriptors;
-        }
-
-        private static RebarDescriptor TryCreateMainDescriptor(
-            Rebar rebar)
-        {
-            string rebarNumber = GetRebarNumber(rebar);
-
-            if (string.IsNullOrWhiteSpace(rebarNumber))
-                return null;
-
-            IList<Curve> curves =
-                rebar.GetCenterlineCurves(
-                    false,
-                    false,
-                    false,
-                    MultiplanarOption.IncludeAllMultiplanarCurves,
-                    0);
-
-            if (curves.Count == 0)
-                return null;
-
-            XYZ startPoint;
-            XYZ endPoint;
-
-            if (!TryGetPrimaryEndpoints(
-                curves,
-                out startPoint,
-                out endPoint))
-            {
-                return null;
-            }
-
-            XYZ startPlan = ProjectToPlan(startPoint);
-            XYZ endPlan = ProjectToPlan(endPoint);
-
-            XYZ vector = endPlan - startPlan;
-
-            double vLen = vector.GetLength();
-
-            vector =
-                vLen < GeometryTolerance
-                ? XYZ.Zero
-                : vector.Normalize();
-
-            // IMPORTANT:
-            // giữ nguyên orientation thật
-            // không flip
-            // không swap
-
-            string rowKey = string.Join("|",
-                rebarNumber,
-                Quantize(startPlan.DistanceTo(endPlan)),
-                Quantize(vector.X),
-                Quantize(vector.Y),
-                Quantize(startPoint.Z),
-                Quantize(endPoint.Z),
-                BuildGeometrySignature(curves));
-
-            return new RebarDescriptor(
-                rebar,
-                rowKey,
-                startPlan.DistanceTo(endPlan),
-                0,
-                startPoint,
-                endPoint);
-        }
-
-        // ================================================================
-        // SUPPORT REBAR
-        // ================================================================
-
-        private static List<RebarDescriptor> BuildSupportDescriptors(
-            IEnumerable<Rebar> rebars)
-        {
-            List<RebarDescriptor> descriptors =
-                new List<RebarDescriptor>();
-
-            foreach (Rebar rebar in rebars)
-            {
-                RebarDescriptor descriptor =
-                    TryCreateSupportDescriptor(rebar);
-
-                if (descriptor != null)
-                    descriptors.Add(descriptor);
-            }
-
-            return descriptors;
-        }
-
-        private static RebarDescriptor TryCreateSupportDescriptor(
-            Rebar rebar)
-        {
-            string rebarNumber = GetRebarNumber(rebar);
-
-            if (string.IsNullOrWhiteSpace(rebarNumber))
-                return null;
-
-            IList<Curve> curves =
-                rebar.GetCenterlineCurves(
-                    false,
-                    false,
-                    false,
-                    MultiplanarOption.IncludeAllMultiplanarCurves,
-                    0);
-
-            if (curves.Count == 0)
-                return null;
-
-            Curve mainCurve = null;
-
-            double maxPlanLen = 0.0;
-
-            foreach (Curve curve in curves)
-            {
-                double pLen =
-                    ProjectToPlan(
-                        curve.GetEndPoint(1)
-                        - curve.GetEndPoint(0))
-                    .GetLength();
-
-                if (pLen > maxPlanLen)
-                {
-                    maxPlanLen = pLen;
-                    mainCurve = curve;
-                }
-            }
-
-            if (mainCurve == null)
-                return null;
-
-            XYZ axisDir =
-                ProjectToPlan(
-                    mainCurve.GetEndPoint(1)
-                    - mainCurve.GetEndPoint(0));
-
-            if (axisDir.GetLength() < GeometryTolerance)
-                return null;
-
-            axisDir = axisDir.Normalize();
-
-            // IMPORTANT:
-            // KHÔNG flip direction
-
-            double minLocalX = double.MaxValue;
-            double maxLocalX = double.MinValue;
-
-            foreach (Curve curve in curves)
-            {
-                foreach (XYZ pt in new[]
-                {
-                    curve.GetEndPoint(0),
-                    curve.GetEndPoint(1)
-                })
-                {
-                    double localX =
-                        pt.X * axisDir.X +
-                        pt.Y * axisDir.Y;
-
-                    if (localX < minLocalX)
-                        minLocalX = localX;
-
-                    if (localX > maxLocalX)
-                        maxLocalX = localX;
-                }
-            }
-
-            double midLocalX =
-                (minLocalX + maxLocalX) / 2.0;
-
-            double span =
-                maxLocalX - minLocalX;
-
-            string rowKey = string.Join("|",
-                rebarNumber,
-                Quantize(midLocalX),
-                Quantize(span),
-                BuildSupportGeometrySignature(curves));
-
-            return new RebarDescriptor(
-                rebar,
-                rowKey,
-                minLocalX,
-                maxLocalX,
-                mainCurve.GetEndPoint(0),
-                mainCurve.GetEndPoint(1));
-        }
-
-        // ================================================================
-        // HELPERS
-        // ================================================================
-
-        private static bool TryGetPrimaryEndpoints(
-            IList<Curve> curves,
-            out XYZ startPoint,
-            out XYZ endPoint)
-        {
-            startPoint = XYZ.Zero;
-            endPoint = XYZ.Zero;
-
-            if (curves == null || curves.Count == 0)
-                return false;
-
-            Curve mainCurve = null;
-
-            double maxPlanLength = 0.0;
-
-            foreach (Curve curve in curves)
-            {
-                XYZ planVec =
-                    ProjectToPlan(
-                        curve.GetEndPoint(1)
-                        - curve.GetEndPoint(0));
-
-                double planLen =
-                    planVec.GetLength();
-
-                if (planLen > maxPlanLength)
-                {
-                    maxPlanLength = planLen;
-                    mainCurve = curve;
-                }
-            }
-
-            if (mainCurve == null ||
-                maxPlanLength < GeometryTolerance)
-            {
-                return false;
-            }
-
-            // GIỮ orientation thật
-            startPoint = mainCurve.GetEndPoint(0);
-            endPoint = mainCurve.GetEndPoint(1);
-
-            return true;
-        }
-
-        private static XYZ ProjectToPlan(XYZ point)
-        {
-            return new XYZ(point.X, point.Y, 0.0);
-        }
-
-        private static string BuildGeometrySignature(
-            IEnumerable<Curve> curves)
-        {
-            List<string> parts =
-                new List<string>();
-
-            foreach (Curve curve in curves)
-            {
-                XYZ start =
-                    curve.GetEndPoint(0);
-
-                XYZ end =
-                    curve.GetEndPoint(1);
-
-                XYZ seg =
-                    ProjectToPlan(end)
-                    - ProjectToPlan(start);
-
-                double planLen =
-                    seg.GetLength();
-
-                XYZ norm = XYZ.Zero;
-
-                if (planLen >= GeometryTolerance)
-                    norm = seg.Normalize();
-
-                // IMPORTANT:
-                // giữ nguyên direction
-                // giữ nguyên curve order
-
-                parts.Add(string.Join(",",
-                    curve.GetType().Name,
-                    Quantize(curve.Length),
-                    Quantize(planLen),
-                    Quantize(norm.X),
-                    Quantize(norm.Y),
-                    Quantize(start.Z),
-                    Quantize(end.Z)));
-            }
-
-            // IMPORTANT:
-            // KHÔNG SORT
-
-            return string.Join(";", parts);
-        }
-
-        private static string BuildSupportGeometrySignature(
-            IEnumerable<Curve> curves)
-        {
-            List<string> parts =
-                new List<string>();
-
-            foreach (Curve curve in curves)
-            {
-                XYZ start =
-                    curve.GetEndPoint(0);
-
-                XYZ end =
-                    curve.GetEndPoint(1);
-
-                XYZ seg =
-                    ProjectToPlan(end)
-                    - ProjectToPlan(start);
-
-                double planLen =
-                    seg.GetLength();
-
-                XYZ norm = XYZ.Zero;
-
-                if (planLen >= GeometryTolerance)
-                    norm = seg.Normalize();
-
-                parts.Add(string.Join(",",
-                    curve.GetType().Name,
-                    Quantize(curve.Length),
-                    Quantize(planLen),
-                    Quantize(norm.X),
-                    Quantize(norm.Y),
-                    Quantize(start.Z),
-                    Quantize(end.Z)));
-            }
-
-            return string.Join(";", parts);
-        }
-
-        private static string Quantize(double value)
-        {
-            return Math.Round(
-                value / GeometryTolerance)
-                .ToString(CultureInfo.InvariantCulture);
-        }
-
-        private static string GetRebarNumber(Rebar rebar)
-        {
-            Parameter parameter =
-                rebar.get_Parameter(
-                    BuiltInParameter.REBAR_NUMBER);
-
-            if (parameter == null)
-                return string.Empty;
-
-            string value = parameter.AsString();
-
-            if (!string.IsNullOrWhiteSpace(value))
-                return value.Trim();
-
-            value = parameter.AsValueString();
-
-            return value == null
-                ? string.Empty
-                : value.Trim();
-        }
-
-        private static bool TryWriteCount(
-            Rebar rebar,
-            int count)
-        {
-            Parameter parameter =
-                FindWritableCountParameter(rebar);
-
-            if (parameter == null)
-                return false;
-
-            switch (parameter.StorageType)
-            {
-                case StorageType.Integer:
-                    return parameter.Set(count);
-
-                case StorageType.Double:
-                    return parameter.Set((double)count);
-
-                case StorageType.String:
-                    return parameter.Set(
-                        count.ToString(
-                            CultureInfo.InvariantCulture));
-
-                default:
-                    return false;
-            }
-        }
-
-        private static Parameter FindWritableCountParameter(
-            Rebar rebar)
-        {
-            Parameter directMatch =
-                rebar.LookupParameter(
-                    CountParameterName);
-
-            if (directMatch != null &&
-                !directMatch.IsReadOnly)
-            {
-                return directMatch;
-            }
-
-            foreach (Parameter parameter in rebar.Parameters)
-            {
-                Definition definition =
-                    parameter.Definition;
-
-                if (definition == null ||
-                    parameter.IsReadOnly)
-                {
-                    continue;
-                }
-
-                if (string.Equals(
-                    definition.Name,
-                    CountParameterName,
-                    StringComparison.OrdinalIgnoreCase))
-                {
-                    return parameter;
-                }
-            }
-
-            return null;
-        }
-
-        private static List<Rebar> CollectTargetRebars(
-            Document document,
-            UIDocument uiDocument)
-        {
-            HashSet<ElementId> visitedElementIds =
-                new HashSet<ElementId>();
-
-            Dictionary<ElementId, Rebar> rebarsById =
-                new Dictionary<ElementId, Rebar>();
-
-            foreach (ElementId elementId
-                in uiDocument.Selection.GetElementIds())
-            {
-                CollectRebarsFromElement(
-                    document,
-                    elementId,
-                    visitedElementIds,
-                    rebarsById);
-            }
-
-            return rebarsById.Values.ToList();
-        }
-
-        private static void CollectRebarsFromElement(
-            Document document,
-            ElementId elementId,
-            ISet<ElementId> visitedElementIds,
-            IDictionary<ElementId, Rebar> rebarsById)
-        {
-            if (!visitedElementIds.Add(elementId))
-                return;
-
-            Element element =
-                document.GetElement(elementId);
-
-            if (element == null)
-                return;
-
-            if (element is Rebar rebar)
-            {
-                rebarsById[rebar.Id] = rebar;
-                return;
-            }
-
-            if (element is Group group)
-            {
-                foreach (ElementId memberId
-                    in group.GetMemberIds())
-                {
-                    CollectRebarsFromElement(
-                        document,
-                        memberId,
-                        visitedElementIds,
-                        rebarsById);
-                }
-            }
-        }
-
-        private static List<DiameterEntry> GetAvailableDiameters(
-            Document document,
-            IEnumerable<Rebar> rebars)
-        {
-            Dictionary<string, DiameterEntry> map =
-                new Dictionary<string, DiameterEntry>();
-
-            foreach (Rebar rebar in rebars)
-            {
-                string key =
-                    GetDiameterKey(rebar);
-
-                string label =
-                    GetDiameterLabel(document, rebar);
-
-                if (!string.IsNullOrWhiteSpace(key) &&
-                    !map.ContainsKey(key))
-                {
-                    map[key] =
-                        new DiameterEntry(key, label);
-                }
-            }
-
-            List<DiameterEntry> list =
-                map.Values.ToList();
-
-            list.Sort((a, b) =>
-                string.Compare(
-                    a.Label,
-                    b.Label,
-                    StringComparison.OrdinalIgnoreCase));
 
             return list;
         }
 
-        private static string GetDiameterKey(Rebar rebar)
+        private static RebarDescriptor
+            TryCreateMainDescriptor(
+                Rebar rebar)
         {
-            ElementId typeId =
-                rebar.GetTypeId();
+            string number =
+                GetRebarNumber(rebar);
 
-            if (typeId == null ||
-                typeId == ElementId.InvalidElementId)
-            {
-                return string.Empty;
-            }
+            if (string.IsNullOrWhiteSpace(number))
+                return null;
 
-            return typeId.IntegerValue
-                .ToString(CultureInfo.InvariantCulture);
+            IList<Curve> curves =
+                rebar.GetCenterlineCurves(
+                    false,
+                    false,
+                    false,
+                    MultiplanarOption.IncludeAllMultiplanarCurves,
+                    0);
+
+            if (curves.Count == 0)
+                return null;
+
+            Curve mainCurve =
+                curves
+                .OrderByDescending(x =>
+                    ProjectToPlan(
+                        x.GetEndPoint(1) -
+                        x.GetEndPoint(0))
+                    .GetLength())
+                .First();
+
+            XYZ start =
+                mainCurve.GetEndPoint(0);
+
+            XYZ end =
+                mainCurve.GetEndPoint(1);
+
+            XYZ dir =
+                ProjectToPlan(end - start);
+
+            if (dir.GetLength() < GeometryTolerance)
+                return null;
+
+            dir = dir.Normalize();
+
+            double span =
+                ProjectToPlan(end)
+                .DistanceTo(ProjectToPlan(start));
+
+            string geo =
+                BuildDirectionalGeometrySignature(
+                    curves,
+                    dir);
+
+            string reverseGeo =
+                BuildDirectionalGeometrySignature(
+                    ReverseCurves(curves),
+                    dir.Negate());
+
+            string finalGeo =
+                string.CompareOrdinal(
+                    geo,
+                    reverseGeo) < 0
+                    ? geo
+                    : reverseGeo;
+
+            string rowKey =
+                string.Join("|",
+                    number,
+                    Quantize(span),
+                    finalGeo);
+
+            return new RebarDescriptor(
+                rebar,
+                rowKey);
         }
 
-        private static string GetDiameterLabel(
-            Document document,
-            Rebar rebar)
+        // ======================================================
+        // SUPPORT
+        // ======================================================
+
+        private static List<RebarDescriptor>
+            BuildSupportDescriptors(
+                IEnumerable<Rebar> rebars)
         {
-            ElementId typeId =
-                rebar.GetTypeId();
+            List<RebarDescriptor> list =
+                new List<RebarDescriptor>();
 
-            if (typeId == null ||
-                typeId == ElementId.InvalidElementId)
+            foreach (Rebar rb in rebars)
             {
-                return "Unknown";
+                RebarDescriptor d =
+                    TryCreateSupportDescriptor(rb);
+
+                if (d != null)
+                    list.Add(d);
             }
 
-            RebarBarType barType =
-                document.GetElement(typeId)
-                as RebarBarType;
-
-            if (barType == null)
-            {
-                return typeId.IntegerValue
-                    .ToString(CultureInfo.InvariantCulture);
-            }
-
-            Parameter diamParam =
-                barType.get_Parameter(
-                    BuiltInParameter.REBAR_BAR_DIAMETER);
-
-            if (diamParam != null)
-            {
-                double diamMm =
-                    Math.Round(
-                        diamParam.AsDouble() * 304.8);
-
-                return $"D{diamMm} ({barType.Name})";
-            }
-
-            return barType.Name;
+            return list;
         }
 
-        // ================================================================
-        // INNER CLASS
-        // ================================================================
+        private static RebarDescriptor
+            TryCreateSupportDescriptor(
+                Rebar rebar)
+        {
+            string number =
+                GetRebarNumber(rebar);
+
+            if (string.IsNullOrWhiteSpace(number))
+                return null;
+
+            IList<Curve> curves =
+                rebar.GetCenterlineCurves(
+                    false,
+                    false,
+                    false,
+                    MultiplanarOption.IncludeAllMultiplanarCurves,
+                    0);
+
+            if (curves.Count == 0)
+                return null;
+
+            string geo =
+                BuildSupportGeometrySignature(curves);
+
+            string rowKey =
+                string.Join("|",
+                    number,
+                    geo);
+
+            return new RebarDescriptor(
+                rebar,
+                rowKey);
+        }
+
+        // ======================================================
+        // GEOMETRY
+        // ======================================================
+
+        private static string
+            BuildDirectionalGeometrySignature(
+                IEnumerable<Curve> curves,
+                XYZ mainDir)
+        {
+            List<string> parts =
+                new List<string>();
+
+            foreach (Curve c in curves)
+            {
+                XYZ p0 =
+                    c.GetEndPoint(0);
+
+                XYZ p1 =
+                    c.GetEndPoint(1);
+
+                XYZ v =
+                    ProjectToPlan(p1 - p0);
+
+                double len =
+                    v.GetLength();
+
+                double sign = 0;
+
+                if (len >= GeometryTolerance)
+                {
+                    XYZ n = v.Normalize();
+
+                    sign =
+                        n.DotProduct(mainDir);
+                }
+
+                parts.Add(
+                    $"{c.GetType().Name}_" +
+                    $"{Quantize(c.Length)}_" +
+                    $"{Quantize(sign)}");
+            }
+
+            return string.Join(";", parts);
+        }
+
+        private static IList<Curve>
+            ReverseCurves(
+                IList<Curve> curves)
+        {
+            List<Curve> reversed =
+                new List<Curve>();
+
+            for (int i = curves.Count - 1;
+                i >= 0;
+                i--)
+            {
+                reversed.Add(
+                    curves[i]
+                    .CreateReversed());
+            }
+
+            return reversed;
+        }
+
+        private static string
+            BuildSupportGeometrySignature(
+                IEnumerable<Curve> curves)
+        {
+            List<string> parts =
+                new List<string>();
+
+            foreach (Curve c in curves)
+            {
+                parts.Add(
+                    $"{c.GetType().Name}_" +
+                    $"{Quantize(c.Length)}");
+            }
+
+            parts.Sort();
+
+            return string.Join(";", parts);
+        }
+
+        // ======================================================
+        // HELPERS
+        // ======================================================
+
+        private static XYZ ProjectToPlan(
+            XYZ p)
+        {
+            return new XYZ(
+                p.X,
+                p.Y,
+                0);
+        }
+
+        private static string Quantize(
+            double v)
+        {
+            return Math.Round(
+                v / GeometryTolerance)
+                .ToString(
+                    CultureInfo.InvariantCulture);
+        }
+
+        private static string
+            GetRebarNumber(
+                Rebar rb)
+        {
+            Parameter p =
+                rb.get_Parameter(
+                    BuiltInParameter.REBAR_NUMBER);
+
+            if (p == null)
+                return "";
+
+            return p.AsString();
+        }
+
+        private static bool TryWriteCount(
+            Rebar rb,
+            int count)
+        {
+            Parameter p =
+                rb.LookupParameter(
+                    CountParameterName);
+
+            if (p == null ||
+                p.IsReadOnly)
+                return false;
+
+            if (p.StorageType ==
+                StorageType.Integer)
+            {
+                return p.Set(count);
+            }
+
+            if (p.StorageType ==
+                StorageType.String)
+            {
+                return p.Set(
+                    count.ToString());
+            }
+
+            return false;
+        }
+
+        // ======================================================
+        // COLLECTION
+        // ======================================================
+
+        private static List<Rebar>
+            CollectTargetRebars(
+                Document doc,
+                UIDocument uiDoc)
+        {
+            List<Rebar> list =
+                new List<Rebar>();
+
+            foreach (ElementId id
+                in uiDoc.Selection
+                .GetElementIds())
+            {
+                Element e =
+                    doc.GetElement(id);
+
+                if (e is Rebar rb)
+                {
+                    list.Add(rb);
+                }
+            }
+
+            return list;
+        }
+
+        // ======================================================
+        // DIAMETER
+        // ======================================================
+
+        private static List<DiameterEntry>
+            GetAvailableDiameters(
+                Document doc,
+                IEnumerable<Rebar> rebars)
+        {
+            Dictionary<string,
+                DiameterEntry> map =
+                new Dictionary<string,
+                    DiameterEntry>();
+
+            foreach (Rebar rb in rebars)
+            {
+                string key =
+                    GetDiameterKey(rb);
+
+                if (!map.ContainsKey(key))
+                {
+                    map[key] =
+                        new DiameterEntry(
+                            key,
+                            key);
+                }
+            }
+
+            return map.Values.ToList();
+        }
+
+        private static string
+            GetDiameterKey(
+                Rebar rb)
+        {
+            return rb.GetTypeId()
+                .IntegerValue
+                .ToString();
+        }
+
+        // ======================================================
+        // INNER
+        // ======================================================
 
         private class RebarDescriptor
         {
             public RebarDescriptor(
                 Rebar rebar,
-                string rowKey,
-                double minLocalX = 0,
-                double maxLocalX = 0,
-                XYZ startXYZ = null,
-                XYZ endXYZ = null)
+                string rowKey)
             {
                 Rebar = rebar;
                 RowKey = rowKey;
-                MinLocalX = minLocalX;
-                MaxLocalX = maxLocalX;
-                StartXYZ = startXYZ ?? XYZ.Zero;
-                EndXYZ = endXYZ ?? XYZ.Zero;
             }
 
             public Rebar Rebar { get; }
 
             public string RowKey { get; }
+        }
+    }
 
-            public double MinLocalX { get; }
+    // ==========================================================
+    // DIAMETER ENTRY
+    // ==========================================================
 
-            public double MaxLocalX { get; }
+    public class DiameterEntry
+    {
+        public DiameterEntry(
+            string key,
+            string label)
+        {
+            Key = key;
+            Label = label;
+        }
 
-            public XYZ StartXYZ { get; }
+        public string Key { get; }
 
-            public XYZ EndXYZ { get; }
+        public string Label { get; }
+
+        public override string ToString()
+        {
+            return Label;
+        }
+    }
+
+    // ==========================================================
+    // DIALOG
+    // ==========================================================
+
+    public class RebarRoleDialog :
+        System.Windows.Forms.Form
+    {
+        private System.Windows.Forms.CheckedListBox
+            _exclude;
+
+        private System.Windows.Forms.CheckedListBox
+            _support;
+
+        public HashSet<string>
+            ExcludeDiameterKeys
+        { get; private set; }
+
+        public HashSet<string>
+            SupportDiameterKeys
+        { get; private set; }
+
+        public RebarRoleDialog(
+            List<DiameterEntry> entries)
+        {
+            this.Width = 500;
+            this.Height = 400;
+
+            _exclude =
+                new System.Windows.Forms.CheckedListBox
+                {
+                    Left = 10,
+                    Top = 10,
+                    Width = 200,
+                    Height = 300
+                };
+
+            _support =
+                new System.Windows.Forms.CheckedListBox
+                {
+                    Left = 240,
+                    Top = 10,
+                    Width = 200,
+                    Height = 300
+                };
+
+            foreach (DiameterEntry e in entries)
+            {
+                _exclude.Items.Add(e);
+                _support.Items.Add(e);
+            }
+
+            System.Windows.Forms.Button ok =
+                new System.Windows.Forms.Button
+                {
+                    Text = "OK",
+                    Left = 350,
+                    Top = 320
+                };
+
+            ok.Click += OnOk;
+
+            this.Controls.Add(_exclude);
+            this.Controls.Add(_support);
+            this.Controls.Add(ok);
+        }
+
+        private void OnOk(
+            object sender,
+            EventArgs e)
+        {
+            ExcludeDiameterKeys =
+                new HashSet<string>();
+
+            SupportDiameterKeys =
+                new HashSet<string>();
+
+            foreach (DiameterEntry d
+                in _exclude.CheckedItems)
+            {
+                ExcludeDiameterKeys
+                    .Add(d.Key);
+            }
+
+            foreach (DiameterEntry d
+                in _support.CheckedItems)
+            {
+                SupportDiameterKeys
+                    .Add(d.Key);
+            }
+
+            this.DialogResult =
+                System.Windows.Forms.DialogResult.OK;
+
+            this.Close();
         }
     }
 }
-```
