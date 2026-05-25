@@ -696,7 +696,7 @@ namespace ALADIN
                 grid.Columns.Add("MaxLocalX", "MaxLocalX");
             }
 
-            grid.Columns.Add("StartXYZ", "Start XYZ (mm)");
+            grid.Columns.Add("StartXYZ", "Start XYZ2 (mm)");
             grid.Columns.Add("EndXYZ", "End XYZ (mm)");
             grid.Columns.Add("Count", "Count");
             grid.Columns.Add("RowKey", "RowKey");
