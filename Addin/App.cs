@@ -37,13 +37,13 @@ namespace ALADIN
                 typeof(CountRebarRowCommand).FullName,
                 "Count similar rebars in the same horizontal row and write the result into the instance parameter 'count'.");
 
-            AddPushButton(
-                panel,
-                assemblyPath,
-                "ALADIN.DragDimensionLeader",
-                "Align Dim Leader",
-                typeof(DragDimensionLeaderCommand).FullName,
-                "Select dimensions, then click a target point to align the dimension leader and text presentation toward that location.");
+            //AddPushButton(
+            //    panel,
+            //    assemblyPath,
+            //    "ALADIN.DragDimensionLeader",
+            //    "Align Dim Leader",
+            //    typeof(DragDimensionLeaderCommand).FullName,
+            //    "Select dimensions, then click a target point to align the dimension leader and text presentation toward that location.");
             return Result.Succeeded;
         }
 

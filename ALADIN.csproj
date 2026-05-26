@@ -81,6 +81,7 @@
 
   <ItemGroup>
     <AddinManifestLines Include="&lt;?xml version=&quot;1.0&quot; encoding=&quot;utf-8&quot; standalone=&quot;no&quot;?&gt;" />
+    <Compile Remove="Addin\DragDimensionLeaderCommand.cs" />
     <AddinManifestLines Include="&lt;RevitAddIns&gt;" />
     <AddinManifestLines Include="  &lt;AddIn Type=&quot;Application&quot;&gt;" />
     <AddinManifestLines Include="    &lt;Name&gt;$(AssemblyName)&lt;/Name&gt;" />
