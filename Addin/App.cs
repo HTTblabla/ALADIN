@@ -1,5 +1,7 @@
-using System.Reflection;
+using ALADIN;
 using Autodesk.Revit.UI;
+using StirrupDim;
+using System.Reflection;
 
 namespace ALADIN
 {
@@ -36,7 +38,20 @@ namespace ALADIN
                 "Count Rebar Row",
                 typeof(CountRebarRowCommand).FullName,
                 "Count similar rebars in the same horizontal row and write the result into the instance parameter 'count'.");
-
+            AddPushButton(
+                panel,
+                assemblyPath,
+                "ALADIN.CheckWallDimension",
+                "Check Wall Dimension",
+                typeof(CheckBadDimensions).FullName,
+                "Check Wall Dimension Reference");
+            AddPushButton(
+             panel,
+             assemblyPath,
+             "ALADIN.DimStirrup",
+             "Dim Stirrup",
+             typeof(StirrupDimCommand).FullName,
+             "Dim Stirrup in View.");
             //AddPushButton(
             //    panel,
             //    assemblyPath,

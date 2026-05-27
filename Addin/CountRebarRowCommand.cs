@@ -212,7 +212,11 @@ namespace ALADIN
 
         // ----------------------------------------------------------------
         // Main rebar descriptors
-        // Key: rebarNumber | spanLength | dirX | dirY | startZ | endZ | geometrySignature
+        // Key: rebarNumber | alongOffset | keyZ | geometrySignature
+        //
+        // alongOffset = chiếu startPlan lên chính trục thanh (tọa độ Y cục bộ)
+        // → copy DỌC trục (Y cục bộ thay đổi): alongOffset KHÁC → tách nhóm ✓
+        // → copy NGANG vuông góc trục (rải thép, X cục bộ thay đổi): alongOffset GIỐNG → cùng nhóm ✓
         // ----------------------------------------------------------------
 
         private static List<RebarDescriptor> BuildMainDescriptors(IEnumerable<Rebar> rebars)
@@ -275,11 +279,14 @@ namespace ALADIN
                 ? (mainBodyCurve.GetEndPoint(0).Z + mainBodyCurve.GetEndPoint(1).Z) / 2.0
                 : startPoint.Z;
 
+            // alongOffset = chiếu startPlan lên trục thanh (Y cục bộ)
+            // Các thanh cùng hàng (copy ngang ⊥ trục, rải thép) có cùng alongOffset → cùng nhóm
+            // Các thanh khác hàng (copy dọc ∥ trục) có alongOffset khác nhau → tách nhóm
+            double alongOffset = startPlan.X * direction.X + startPlan.Y * direction.Y;
+
             string rowKey = string.Join("|",
                 rebarNumber,
-                Quantize(startPlan.DistanceTo(endPlan)),
-                Quantize(vector.X),
-                Quantize(vector.Y),
+                Quantize(alongOffset),
                 Quantize(keyZ),
                 BuildGeometrySignature(curves));
 
@@ -409,7 +416,6 @@ namespace ALADIN
         {
             List<string> parts = new List<string>();
 
-            // tìm trục chính
             Curve mainCurve = null;
             double maxLen = 0;
 
@@ -417,33 +423,21 @@ namespace ALADIN
             {
                 XYZ v = ProjectToPlan(c.GetEndPoint(1) - c.GetEndPoint(0));
                 double len = v.GetLength();
-
-                if (len > maxLen)
-                {
-                    maxLen = len;
-                    mainCurve = c;
-                }
+                if (len > maxLen) { maxLen = len; mainCurve = c; }
             }
 
-            if (mainCurve == null)
-                return "";
+            if (mainCurve == null) return "";
 
             XYZ mainStart = mainCurve.GetEndPoint(0);
             XYZ mainEnd = mainCurve.GetEndPoint(1);
-
             XYZ axis = ProjectToPlan(mainEnd - mainStart).Normalize();
 
-            // normalize chiều trục chính
             if (ShouldFlip(axis))
             {
                 axis = axis.Negate();
-
-                XYZ tmp = mainStart;
-                mainStart = mainEnd;
-                mainEnd = tmp;
+                XYZ tmp = mainStart; mainStart = mainEnd; mainEnd = tmp;
             }
 
-            // Z reference = Z của thân chính → Z tương đối
             double refZ = mainStart.Z;
 
             foreach (Curve curve in curves)
@@ -451,11 +445,9 @@ namespace ALADIN
                 XYZ p0 = curve.GetEndPoint(0);
                 XYZ p1 = curve.GetEndPoint(1);
 
-                // Vị trí dọc theo trục chính
                 double x0 = (p0 - mainStart).DotProduct(axis);
                 double x1 = (p1 - mainStart).DotProduct(axis);
 
-                // Normalize thứ tự
                 if (x0 > x1)
                 {
                     double tx = x0; x0 = x1; x1 = tx;
@@ -465,23 +457,15 @@ namespace ALADIN
                 long qx0 = (long)Math.Round(x0 / GeometryTolerance);
                 long qx1 = (long)Math.Round(x1 / GeometryTolerance);
 
-                // Hook / curve vuông góc với thân: x0 == x1
-                // → KHÔNG encode vị trí x để 2 thanh ngược chiều vẫn match
-                // Thân chính: x0 != x1 → encode vị trí x để phân biệt
                 if (qx0 == qx1)
                 {
-                    // Hook: chỉ dùng type + z_rel + length (bỏ vị trí x)
                     long qz0 = (long)Math.Round((p0.Z - refZ) / GeometryTolerance);
                     long qz1 = (long)Math.Round((p1.Z - refZ) / GeometryTolerance);
                     if (qz0 > qz1) { long tmp = qz0; qz0 = qz1; qz1 = tmp; }
-                    parts.Add(string.Join(",",
-                        curve.GetType().Name,
-                        qz0, qz1,
-                        Quantize(curve.Length)));
+                    parts.Add(string.Join(",", curve.GetType().Name, qz0, qz1, Quantize(curve.Length)));
                 }
                 else
                 {
-                    // Thân + transition arc: encode đủ x + z_rel + length
                     parts.Add(string.Join(",",
                         curve.GetType().Name,
                         qx0, qx1,
@@ -492,39 +476,19 @@ namespace ALADIN
             }
 
             parts.Sort(StringComparer.Ordinal);
-
             return string.Join(";", parts);
         }
 
-        // Geometry signature cho thép giá:
-        // - Dùng chiều dài curve (bỏ hướng) → hook ngược chiều vẫn cùng nhóm
-        // - Dùng offset vị trí từng curve dọc theo trục → hook ở đầu khác → khác nhóm
-        //
-        // TH1 đảo chiều:
-        //   A: start---end  hook trái  → offset hook ≈ 0
-        //   B: end---start  hook trái  → axis normalized giống → offset hook ≈ 0 → SAME
-        //   A: start---end  hook trái  → offset ≈ 0
-        //   B: end---start  hook phải  → offset ≈ span → DIFFERENT
-        //
-        // TH2 cùng chiều:
-        //   A: start---end  hook phải  → offset ≈ span
-        //   B: start---end  hook trái  → offset ≈ 0 → DIFFERENT
         private static string BuildSupportGeometrySignature(
             IEnumerable<Curve> curves, XYZ axisDir, double minLocalX)
         {
             List<string> parts = new List<string>();
             foreach (Curve curve in curves)
             {
-                // Centroid của curve chiếu lên trục chính
                 XYZ mid = curve.Evaluate(0.5, true);
                 double localX = mid.X * axisDir.X + mid.Y * axisDir.Y;
-                // Offset từ đầu span (minLocalX) → vị trí tương đối dọc thanh
                 double offset = localX - minLocalX;
-
-                parts.Add(string.Join(",",
-                    curve.GetType().Name,
-                    Quantize(curve.Length),
-                    Quantize(offset)));
+                parts.Add(string.Join(",", curve.GetType().Name, Quantize(curve.Length), Quantize(offset)));
             }
             parts.Sort(StringComparer.Ordinal);
             return string.Join(";", parts);
@@ -645,7 +609,7 @@ namespace ALADIN
 
             var lblExclude = new System.Windows.Forms.Label
             {
-                Text = "Stirrup / Đai(bỏ qua hoàn toàn)",
+                Text = "Stirrup / Đai (bỏ qua hoàn toàn)",
                 Left = 12,
                 Top = 10,
                 Width = 220,
@@ -654,7 +618,7 @@ namespace ALADIN
             };
             var lblSupport = new System.Windows.Forms.Label
             {
-                Text = "Thép giá(đếm copy ngang + dọc)",
+                Text = "Thép giá (đếm copy ngang + dọc)",
                 Left = 270,
                 Top = 10,
                 Width = 220,
@@ -821,7 +785,6 @@ namespace ALADIN
                     : System.Drawing.Color.MistyRose;
             };
 
-            // Tooltip show full RowKey khi hover
             var toolTip = new System.Windows.Forms.ToolTip { AutomaticDelay = 200, AutoPopDelay = 10000 };
             grid.CellMouseEnter += (s, ev) =>
             {
