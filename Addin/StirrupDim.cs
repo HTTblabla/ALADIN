@@ -69,7 +69,7 @@ namespace StirrupDim
                     return Result.Failed;
                 }
 
-                // 3. Pick nhiều cột liên tiếp — Esc để kết thúc
+                // 3. Pick nhiều cột — Esc để kết thúc
                 var colFilter = new StructuralColumnSelectionFilter();
                 var pickedCols = new List<FamilyInstance>();
 
@@ -85,52 +85,69 @@ namespace StirrupDim
                     catch (Autodesk.Revit.Exceptions.OperationCanceledException) { break; }
                 }
 
-                // 4. Gộp ref: cột bên trái stirrup → đai → cột bên phải stirrup
+                // 4. Gộp ref:
+                //    - Cột biên trái  (center < firstStirrup): chỉ lấy mặt PHẢI (gần stirrup)
+                //    - Cột giữa       (center nằm giữa dải stirrup): lấy cả 2 mặt trái + phải
+                //    - Cột biên phải  (center > lastStirrup):  chỉ lấy mặt TRÁI (gần stirrup)
+                //    Sau đó merge với stirrup refs rồi sort theo pos
+
                 double firstPos = infos.First().AxisPos;
                 double lastPos = infos.Last().AxisPos;
 
-                // Cột bên trái: BBox center < firstPos, lấy mặt gần firstPos nhất
-                var leftCols = pickedCols
-                    .Where(c => {
-                        var bb = c.get_BoundingBox(null); if (bb == null) return false;
-                        return ((bb.Min + bb.Max) * 0.5).DotProduct(beamDir) < firstPos;
-                    })
-                    .OrderByDescending(c => {
-                        var bb = c.get_BoundingBox(null);
-                        return ((bb.Min + bb.Max) * 0.5).DotProduct(beamDir);
-                    });
+                var allRefItems = new List<(double pos, Reference rf)>();
 
-                var rightCols = pickedCols
-                    .Where(c => {
-                        var bb = c.get_BoundingBox(null); if (bb == null) return false;
-                        return ((bb.Min + bb.Max) * 0.5).DotProduct(beamDir) > lastPos;
-                    })
-                    .OrderBy(c => {
-                        var bb = c.get_BoundingBox(null);
-                        return ((bb.Min + bb.Max) * 0.5).DotProduct(beamDir);
-                    });
-
-                var refs = new ReferenceArray();
-
-                foreach (var col in leftCols)
+                foreach (var col in pickedCols)
                 {
-                    var faceRef = GetInnerFaceRef(col, beamDir, firstPos, lookLeft: true);
-                    if (faceRef != null) refs.Append(faceRef);
+                    BoundingBoxXYZ bb = col.get_BoundingBox(null);
+                    if (bb == null) continue;
+                    double colCenter = ((bb.Min + bb.Max) * 0.5).DotProduct(beamDir);
+
+                    if (colCenter < firstPos)
+                    {
+                        // Cột biên trái: lấy mặt phải (inner face gần stirrup đầu)
+                        var rf = GetFaceRef(col, beamDir, lookForMax: true);
+                        if (rf.rf != null) allRefItems.Add(rf);
+                    }
+                    else if (colCenter > lastPos)
+                    {
+                        // Cột biên phải: lấy mặt trái (inner face gần stirrup cuối)
+                        var rf = GetFaceRef(col, beamDir, lookForMax: false);
+                        if (rf.rf != null) allRefItems.Add(rf);
+                    }
+                    else
+                    {
+                        // Cột giữa: lấy cả 2 mặt
+                        var rfMin = GetFaceRef(col, beamDir, lookForMax: false);
+                        var rfMax = GetFaceRef(col, beamDir, lookForMax: true);
+                        if (rfMin.rf != null) allRefItems.Add(rfMin);
+                        if (rfMax.rf != null) allRefItems.Add(rfMax);
+                    }
                 }
 
-                foreach (var info in infos) refs.Append(info.CenterRef);
+                // Thêm stirrup refs
+                foreach (var info in infos)
+                    allRefItems.Add((info.AxisPos, info.CenterRef));
 
-                foreach (var col in rightCols)
+                // Sort theo pos
+                allRefItems.Sort((a, b) => a.pos.CompareTo(b.pos));
+
+                // Dedup (tol = 2mm)
+                const double dupTolFt = 2.0 / 304.8;
+                var deduped = new List<(double pos, Reference rf)>();
+                foreach (var item in allRefItems)
                 {
-                    var faceRef = GetInnerFaceRef(col, beamDir, lastPos, lookLeft: false);
-                    if (faceRef != null) refs.Append(faceRef);
+                    if (deduped.Count == 0 || Math.Abs(item.pos - deduped.Last().pos) > dupTolFt)
+                        deduped.Add(item);
                 }
 
-                if (refs.Size < 2)
+                if (deduped.Count < 2)
                 {
                     TaskDialog.Show("Lỗi", "Không đủ ref để tạo dimension.");
                     return Result.Failed;
                 }
+
+                var refs = new ReferenceArray();
+                foreach (var item in deduped) refs.Append(item.rf);
 
                 // 5. Click điểm đặt dim
                 XYZ pt;
@@ -169,11 +186,11 @@ namespace StirrupDim
             }
         }
 
-        // ── Lấy ref plane cột gần stirrup biên nhất, song song beamDir ───────────
-        private Reference GetInnerFaceRef(FamilyInstance col, XYZ beamDir,
-                                           double stirrupEdgePos, bool lookLeft)
+        // ── Lấy 1 ref plane cột: lookForMax=true → mặt phải (max pos), false → mặt trái (min pos)
+        // Dùng đúng logic gốc: GetReferences(Left/Right/Front/Back), lọc song song beamDir
+        private (double pos, Reference rf) GetFaceRef(FamilyInstance col, XYZ beamDir, bool lookForMax)
         {
-            if (col == null) return null;
+            if (col == null) return (0, null);
 
             var refTypeInfo = new[]
             {
@@ -185,7 +202,7 @@ namespace StirrupDim
 
             Transform tf = col.GetTransform();
             BoundingBoxXYZ bb = col.get_BoundingBox(null);
-            if (bb == null) return null;
+            if (bb == null) return (0, null);
 
             XYZ xDir = tf.BasisX.Normalize();
             XYZ yDir = tf.BasisY.Normalize();
@@ -196,30 +213,26 @@ namespace StirrupDim
             const double parallelTol = 0.9;
 
             Reference bestRef = null;
-            double bestDist = double.MaxValue;
+            double bestPos = lookForMax ? double.MinValue : double.MaxValue;
 
             foreach (var (refType, sign, isX) in refTypeInfo)
             {
                 XYZ normal = (isX ? xDir : yDir) * sign;
                 if (Math.Abs(normal.DotProduct(beamDir)) < parallelTol) continue;
 
-                IList<Reference> refs;
-                try { refs = col.GetReferences(refType); }
+                IList<Reference> refList;
+                try { refList = col.GetReferences(refType); }
                 catch { continue; }
-                var rf = refs?.FirstOrDefault();
+                var rf = refList?.FirstOrDefault();
                 if (rf == null) continue;
 
                 double pos = normal.DotProduct(beamDir) > 0 ? maxPos : minPos;
 
-                // Chỉ xét ref đúng phía (trái: pos <= stirrupEdge, phải: pos >= stirrupEdge)
-                if (lookLeft && pos > stirrupEdgePos + 5.0 / 304.8) continue;
-                if (!lookLeft && pos < stirrupEdgePos - 5.0 / 304.8) continue;
-
-                double dist = Math.Abs(pos - stirrupEdgePos);
-                if (dist < bestDist) { bestDist = dist; bestRef = rf; }
+                if (lookForMax && pos > bestPos) { bestPos = pos; bestRef = rf; }
+                if (!lookForMax && pos < bestPos) { bestPos = pos; bestRef = rf; }
             }
 
-            return bestRef;
+            return (bestPos, bestRef);
         }
 
         // ── Gán D@spacing vào seg.Below ──────────────────────────────────────────
@@ -325,7 +338,6 @@ namespace StirrupDim
         }
     }
 
-    // Filter chỉ cho pick Structural Column
     public class StructuralColumnSelectionFilter : ISelectionFilter
     {
         public bool AllowElement(Element elem)
