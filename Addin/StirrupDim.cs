@@ -21,7 +21,7 @@ namespace StirrupDim
 
             try
             {
-                // 1. Tự động lấy tất cả Single stirrup trong view
+                // 1. Lấy tất cả Single stirrup trong view
                 var singleRebars = new FilteredElementCollector(doc, view.Id)
                     .OfClass(typeof(Rebar))
                     .Cast<Rebar>()
@@ -39,9 +39,8 @@ namespace StirrupDim
                     return Result.Failed;
                 }
 
-                // 2. Đọc info + ref, gom vào StirrupInfo, sort theo vị trí dọc dầm
+                // 2. Build StirrupInfo + sort
                 var infos = new List<StirrupInfo>();
-
                 foreach (var rebar in singleRebars)
                 {
                     BoundingBoxXYZ bb = rebar.get_BoundingBox(null);
@@ -51,7 +50,6 @@ namespace StirrupDim
                     if (rf == null) continue;
 
                     XYZ center = (bb.Min + bb.Max) * 0.5;
-
                     RebarBarType barType = doc.GetElement(rebar.GetTypeId()) as RebarBarType;
                     int diamMm = (int)Math.Round((barType?.BarDiameter ?? 0) * 304.8);
 
@@ -71,37 +69,70 @@ namespace StirrupDim
                     return Result.Failed;
                 }
 
-                // Build ReferenceArray đai
-                var refsStirrup = new ReferenceArray();
-                foreach (var info in infos)
-                    refsStirrup.Append(info.CenterRef);
+                // 3. Pick nhiều cột liên tiếp — Esc để kết thúc
+                var colFilter = new StructuralColumnSelectionFilter();
+                var pickedCols = new List<FamilyInstance>();
 
-                // 3. Lấy ref plane cột — lọc những ref có normal song song beamDir
-                var colRefs = GetColumnFaceRefs(doc, view, beamDir);
+                while (true)
+                {
+                    try
+                    {
+                        var r = uidoc.Selection.PickObject(ObjectType.Element, colFilter,
+                            $"Pick cột ({pickedCols.Count} đã chọn) – Esc để xong");
+                        var col = doc.GetElement(r.ElementId) as FamilyInstance;
+                        if (col != null) pickedCols.Add(col);
+                    }
+                    catch (Autodesk.Revit.Exceptions.OperationCanceledException) { break; }
+                }
 
+                // 4. Gộp ref: cột bên trái stirrup → đai → cột bên phải stirrup
                 double firstPos = infos.First().AxisPos;
                 double lastPos = infos.Last().AxisPos;
 
-                var refsLeft = colRefs
-                    .Where(x => x.Pos < firstPos)
-                    .OrderByDescending(x => x.Pos)
-                    .Select(x => x.Ref)
-                    .ToList();
+                // Cột bên trái: BBox center < firstPos, lấy mặt gần firstPos nhất
+                var leftCols = pickedCols
+                    .Where(c => {
+                        var bb = c.get_BoundingBox(null); if (bb == null) return false;
+                        return ((bb.Min + bb.Max) * 0.5).DotProduct(beamDir) < firstPos;
+                    })
+                    .OrderByDescending(c => {
+                        var bb = c.get_BoundingBox(null);
+                        return ((bb.Min + bb.Max) * 0.5).DotProduct(beamDir);
+                    });
 
-                var refsRight = colRefs
-                    .Where(x => x.Pos > lastPos)
-                    .OrderBy(x => x.Pos)
-                    .Select(x => x.Ref)
-                    .ToList();
+                var rightCols = pickedCols
+                    .Where(c => {
+                        var bb = c.get_BoundingBox(null); if (bb == null) return false;
+                        return ((bb.Min + bb.Max) * 0.5).DotProduct(beamDir) > lastPos;
+                    })
+                    .OrderBy(c => {
+                        var bb = c.get_BoundingBox(null);
+                        return ((bb.Min + bb.Max) * 0.5).DotProduct(beamDir);
+                    });
 
                 var refs = new ReferenceArray();
-                foreach (var r in refsLeft) refs.Append(r);
-                foreach (Reference r in refsStirrup) refs.Append(r);
-                foreach (var r in refsRight) refs.Append(r);
 
-                if (refs.Size < 2) refs = refsStirrup;
+                foreach (var col in leftCols)
+                {
+                    var faceRef = GetInnerFaceRef(col, beamDir, firstPos, lookLeft: true);
+                    if (faceRef != null) refs.Append(faceRef);
+                }
 
-                // 4. Click điểm đặt dim
+                foreach (var info in infos) refs.Append(info.CenterRef);
+
+                foreach (var col in rightCols)
+                {
+                    var faceRef = GetInnerFaceRef(col, beamDir, lastPos, lookLeft: false);
+                    if (faceRef != null) refs.Append(faceRef);
+                }
+
+                if (refs.Size < 2)
+                {
+                    TaskDialog.Show("Lỗi", "Không đủ ref để tạo dimension.");
+                    return Result.Failed;
+                }
+
+                // 5. Click điểm đặt dim
                 XYZ pt;
                 try { pt = uidoc.Selection.PickPoint("Click đặt đường dim – Esc huỷ"); }
                 catch { return Result.Cancelled; }
@@ -109,7 +140,7 @@ namespace StirrupDim
                 XYZ p0 = pt - beamDir * 1000;
                 XYZ p1 = pt + beamDir * 1000;
 
-                // 5. Tạo dim + gán Below
+                // 6. Tạo dim + gán Below
                 using (var tx = new Transaction(doc, "Dim Thép Đai"))
                 {
                     tx.Start();
@@ -138,73 +169,57 @@ namespace StirrupDim
             }
         }
 
-        // ── Lấy ref plane cột có normal song song với beamDir ────────────────────
-        // Lấy cả 4 loại Left/Right/Front/Back, rồi dùng transform cột để tính
-        // normal thực của từng ref plane trong world space.
-        // Chỉ giữ những ref có |normal · beamDir| ≈ 1 (song song → dim được).
-        private List<(Reference Ref, double Pos)> GetColumnFaceRefs(
-            Document doc, View view, XYZ beamDir)
+        // ── Lấy ref plane cột gần stirrup biên nhất, song song beamDir ───────────
+        private Reference GetInnerFaceRef(FamilyInstance col, XYZ beamDir,
+                                           double stirrupEdgePos, bool lookLeft)
         {
-            var result = new List<(Reference, double)>();
+            if (col == null) return null;
 
-            var columns = new FilteredElementCollector(doc, view.Id)
-                .OfCategory(BuiltInCategory.OST_StructuralColumns)
-                .WhereElementIsNotElementType()
-                .Cast<FamilyInstance>()
-                .ToList();
-
-            if (!columns.Any()) return result;
-
-            // Left/Right: normal theo BasisX cột; Front/Back: normal theo BasisY cột
             var refTypeInfo = new[]
             {
-                (FamilyInstanceReferenceType.Left,  -1, true),   // -BasisX
-                (FamilyInstanceReferenceType.Right,  1, true),   // +BasisX
-                (FamilyInstanceReferenceType.Front, -1, false),  // -BasisY
-                (FamilyInstanceReferenceType.Back,   1, false),  // +BasisY
+                (FamilyInstanceReferenceType.Left,  -1, true),
+                (FamilyInstanceReferenceType.Right,  1, true),
+                (FamilyInstanceReferenceType.Front, -1, false),
+                (FamilyInstanceReferenceType.Back,   1, false),
             };
 
-            const double parallelTol = 0.9; // |cos θ| > 0.9 → θ < ~26°
+            Transform tf = col.GetTransform();
+            BoundingBoxXYZ bb = col.get_BoundingBox(null);
+            if (bb == null) return null;
 
-            foreach (var col in columns)
+            XYZ xDir = tf.BasisX.Normalize();
+            XYZ yDir = tf.BasisY.Normalize();
+
+            double minPos = Math.Min(bb.Min.DotProduct(beamDir), bb.Max.DotProduct(beamDir));
+            double maxPos = Math.Max(bb.Min.DotProduct(beamDir), bb.Max.DotProduct(beamDir));
+
+            const double parallelTol = 0.9;
+
+            Reference bestRef = null;
+            double bestDist = double.MaxValue;
+
+            foreach (var (refType, sign, isX) in refTypeInfo)
             {
-                Transform tf = col.GetTransform();
-                BoundingBoxXYZ bb = col.get_BoundingBox(null);
-                if (bb == null) continue;
+                XYZ normal = (isX ? xDir : yDir) * sign;
+                if (Math.Abs(normal.DotProduct(beamDir)) < parallelTol) continue;
 
-                // BasisX/Y trong world space
-                XYZ xDir = tf.BasisX.Normalize();
-                XYZ yDir = tf.BasisY.Normalize();
+                IList<Reference> refs;
+                try { refs = col.GetReferences(refType); }
+                catch { continue; }
+                var rf = refs?.FirstOrDefault();
+                if (rf == null) continue;
 
-                foreach (var (refType, sign, isX) in refTypeInfo)
-                {
-                    // Normal thực của ref plane trong world space
-                    XYZ normal = (isX ? xDir : yDir) * sign;
+                double pos = normal.DotProduct(beamDir) > 0 ? maxPos : minPos;
 
-                    // Chỉ lấy ref có normal song song với beamDir
-                    double dot = Math.Abs(normal.DotProduct(beamDir));
-                    if (dot < parallelTol) continue;
+                // Chỉ xét ref đúng phía (trái: pos <= stirrupEdge, phải: pos >= stirrupEdge)
+                if (lookLeft && pos > stirrupEdgePos + 5.0 / 304.8) continue;
+                if (!lookLeft && pos < stirrupEdgePos - 5.0 / 304.8) continue;
 
-                    IList<Reference> refs;
-                    try { refs = col.GetReferences(refType); }
-                    catch { continue; }
-                    if (refs == null) continue;
-
-                    var rf = refs.FirstOrDefault();
-                    if (rf == null) continue;
-
-                    // Vị trí chiếu của ref plane lên beamDir:
-                    // dùng BBox min/max tương ứng với hướng normal
-                    double minPos = Math.Min(bb.Min.DotProduct(beamDir), bb.Max.DotProduct(beamDir));
-                    double maxPos = Math.Max(bb.Min.DotProduct(beamDir), bb.Max.DotProduct(beamDir));
-                    // Nếu normal cùng chiều beamDir → mặt max; ngược chiều → mặt min
-                    double pos = normal.DotProduct(beamDir) > 0 ? maxPos : minPos;
-
-                    result.Add((rf, pos));
-                }
+                double dist = Math.Abs(pos - stirrupEdgePos);
+                if (dist < bestDist) { bestDist = dist; bestRef = rf; }
             }
 
-            return result;
+            return bestRef;
         }
 
         // ── Gán D@spacing vào seg.Below ──────────────────────────────────────────
@@ -226,7 +241,6 @@ namespace StirrupDim
             foreach (DimensionSegment seg in dim.Segments)
             {
                 if (i >= infos.Count - 1) break;
-
                 double segMm = (seg.Value ?? 0) * 304.8;
                 if (segMm >= 120)
                 {
@@ -237,7 +251,6 @@ namespace StirrupDim
             }
         }
 
-        // ── Tìm D@spacing từ multi rebar nằm trong vùng giữa 2 đai ──────────────
         private string MakeLabel(StirrupInfo left, StirrupInfo right, Document doc, XYZ beamDir)
         {
             double posMin = Math.Min(left.AxisPos, right.AxisPos);
@@ -254,10 +267,8 @@ namespace StirrupDim
             {
                 BoundingBoxXYZ bb = r.get_BoundingBox(null);
                 if (bb == null) continue;
-
                 double axisPos = ((bb.Min + bb.Max) * 0.5).DotProduct(beamDir);
                 if (axisPos < posMin - buffer || axisPos > posMax + buffer) continue;
-
                 double dist = Math.Abs(axisPos - midPos);
                 if (dist < bestDist) { bestDist = dist; best = r; }
             }
@@ -267,8 +278,7 @@ namespace StirrupDim
                 RebarBarType bt = doc.GetElement(best.GetTypeId()) as RebarBarType;
                 int diamMm = (int)Math.Round((bt?.BarDiameter ?? 0) * 304.8);
                 int spacingMm = (int)Math.Round(best.MaxSpacing * 304.8);
-                if (diamMm > 0 && spacingMm > 0)
-                    return $"D{diamMm}@{spacingMm}";
+                if (diamMm > 0 && spacingMm > 0) return $"D{diamMm}@{spacingMm}";
             }
 
             return null;
@@ -313,6 +323,14 @@ namespace StirrupDim
             }
             return result;
         }
+    }
+
+    // Filter chỉ cho pick Structural Column
+    public class StructuralColumnSelectionFilter : ISelectionFilter
+    {
+        public bool AllowElement(Element elem)
+            => elem.Category?.Id.IntegerValue == (int)BuiltInCategory.OST_StructuralColumns;
+        public bool AllowReference(Reference reference, XYZ position) => false;
     }
 
     public class StirrupInfo
