@@ -21,12 +21,28 @@ namespace StirrupDim
 
             try
             {
-                // 1. Lấy tất cả Single stirrup trong view
+                // 0. Pick group
+                Reference grpRef;
+                try
+                {
+                    grpRef = uidoc.Selection.PickObject(ObjectType.Element,
+                        new GroupSelectionFilter(),
+                        "Pick Group chứa thép đai cần dim");
+                }
+                catch (Autodesk.Revit.Exceptions.OperationCanceledException) { return Result.Cancelled; }
+
+                Group group = doc.GetElement(grpRef.ElementId) as Group;
+                if (group == null) return Result.Failed;
+
+                var groupMemberIds = new HashSet<ElementId>(group.GetMemberIds());
+
+                // 1. Single stirrup trong group
                 var singleRebars = new FilteredElementCollector(doc, view.Id)
                     .OfClass(typeof(Rebar))
                     .Cast<Rebar>()
                     .Where(r =>
                     {
+                        if (!groupMemberIds.Contains(r.Id)) return false;
                         if (r.LayoutRule != RebarLayoutRule.Single) return false;
                         RebarShape shape = doc.GetElement(r.GetShapeId()) as RebarShape;
                         return shape?.RebarStyle == RebarStyle.StirrupTie;
@@ -35,12 +51,24 @@ namespace StirrupDim
 
                 if (singleRebars.Count < 2)
                 {
-                    TaskDialog.Show("Lỗi", $"View chỉ có {singleRebars.Count} single stirrup, cần ít nhất 2.");
+                    TaskDialog.Show("Lỗi", $"Group chỉ có {singleRebars.Count} single stirrup, cần ít nhất 2.");
                     return Result.Failed;
                 }
 
+                // Multi stirrup trong group (để lấy spacing)
+                var multiRebars = new FilteredElementCollector(doc)
+                    .OfClass(typeof(Rebar))
+                    .Cast<Rebar>()
+                    .Where(r =>
+                    {
+                        if (!groupMemberIds.Contains(r.Id)) return false;
+                        if (r.LayoutRule == RebarLayoutRule.Single) return false;
+                        RebarShape shape = doc.GetElement(r.GetShapeId()) as RebarShape;
+                        return shape?.RebarStyle == RebarStyle.StirrupTie;
+                    })
+                    .ToList();
+
                 // 2. Build StirrupInfo + sort
-                // Lưu thêm MaxSpacing từ chính stirrup Single để dùng cho label
                 var infos = new List<StirrupInfo>();
                 foreach (var rebar in singleRebars)
                 {
@@ -54,9 +82,6 @@ namespace StirrupDim
                     RebarBarType barType = doc.GetElement(rebar.GetTypeId()) as RebarBarType;
                     int diamMm = (int)Math.Round((barType?.BarDiameter ?? 0) * 304.8);
 
-                    // Lấy spacing từ rebar Single:
-                    // Single stirrup không có MaxSpacing hữu ích,
-                    // nên ta tính spacing = khoảng cách đến stirrup kế tiếp (gán sau khi sort)
                     infos.Add(new StirrupInfo
                     {
                         AxisPos = center.DotProduct(beamDir),
@@ -67,29 +92,20 @@ namespace StirrupDim
 
                 infos.Sort((a, b) => a.AxisPos.CompareTo(b.AxisPos));
 
-                // Tính spacing thực = khoảng cách giữa 2 stirrup liên tiếp (mm)
-                for (int i = 0; i < infos.Count - 1; i++)
-                {
-                    double spacingFt = infos[i + 1].AxisPos - infos[i].AxisPos;
-                    int spacingMm = (int)Math.Round(spacingFt * 304.8);
-                    infos[i].SpacingToNextMm = spacingMm;
-                }
-
                 if (infos.Count < 2)
                 {
                     TaskDialog.Show("Lỗi", $"Chỉ lấy được {infos.Count} ref hợp lệ.");
                     return Result.Failed;
                 }
 
-                // 3. Pick nhiều cột — Esc để kết thúc
-                var colFilter = new StructuralColumnSelectionFilter();
+                // 3. Pick cột – Esc để xong
                 var pickedCols = new List<FamilyInstance>();
-
                 while (true)
                 {
                     try
                     {
-                        var r = uidoc.Selection.PickObject(ObjectType.Element, colFilter,
+                        var r = uidoc.Selection.PickObject(ObjectType.Element,
+                            new StructuralColumnSelectionFilter(),
                             $"Pick cột ({pickedCols.Count} đã chọn) – Esc để xong");
                         var col = doc.GetElement(r.ElementId) as FamilyInstance;
                         if (col != null) pickedCols.Add(col);
@@ -97,7 +113,7 @@ namespace StirrupDim
                     catch (Autodesk.Revit.Exceptions.OperationCanceledException) { break; }
                 }
 
-                // 4. Gộp ref
+                // 4. Gộp ref cột + stirrup
                 double firstPos = infos.First().AxisPos;
                 double lastPos = infos.Last().AxisPos;
 
@@ -171,7 +187,7 @@ namespace StirrupDim
                         return Result.Failed;
                     }
 
-                    ApplyBelow(dim, deduped, infos);
+                    ApplyBelow(dim, deduped, infos, multiRebars, doc, beamDir);
 
                     tx.Commit();
                 }
@@ -187,11 +203,12 @@ namespace StirrupDim
             }
         }
 
-        // ── Gán Below chỉ cho segment nằm GIỮA 2 stirrup liên tiếp ──────────────
-        // Label = D{diam}@{spacing} lấy từ chính stirrup bên trái segment
+        // ── Gán Below ─────────────────────────────────────────────────────────────
         private void ApplyBelow(Dimension dim,
                                  List<(double pos, Reference rf)> dedupedRefs,
-                                 List<StirrupInfo> infos)
+                                 List<StirrupInfo> infos,
+                                 List<Rebar> multiRebars,
+                                 Document doc, XYZ beamDir)
         {
             if (dim.Segments == null || dim.Segments.Size == 0) return;
 
@@ -205,29 +222,53 @@ namespace StirrupDim
                 double posLeft = dedupedRefs[segIdx].pos;
                 double posRight = dedupedRefs[segIdx + 1].pos;
 
-                // Tìm stirrup tương ứng với posLeft và posRight
                 var stirrupLeft = infos.FirstOrDefault(s => Math.Abs(s.AxisPos - posLeft) < tol);
                 var stirrupRight = infos.FirstOrDefault(s => Math.Abs(s.AxisPos - posRight) < tol);
 
-                // Chỉ gán label khi cả 2 đầu đều là stirrup
                 if (stirrupLeft != null && stirrupRight != null)
                 {
-                    // Diam lấy từ stirrup trái, spacing = khoảng cách thực giữa 2 stirrup
-                    int diamMm = stirrupLeft.DiamMm;
-                    int spacingMm = stirrupLeft.SpacingToNextMm;
+                    int spacingMm = GetMultiRebarSpacing(multiRebars, posLeft, posRight, beamDir, doc, out int diamMm);
 
                     if (diamMm > 0 && spacingMm > 0)
-                    {
-                        string lbl = $"D{diamMm}@{spacingMm}";
-                        try { seg.Below = lbl; } catch { }
-                    }
+                        try { seg.Below = $"D{diamMm}@{spacingMm}"; } catch { }
                 }
 
                 segIdx++;
             }
         }
 
-        // ── Lấy 1 ref face cột: lookForMax=true → mặt phải, false → mặt trái ────
+        // ── Tìm multi rebar gần nhất trong vùng → đọc MaxSpacing ─────────────────
+        private int GetMultiRebarSpacing(List<Rebar> multiRebars,
+                                          double posLeft, double posRight,
+                                          XYZ beamDir, Document doc,
+                                          out int diamMm)
+        {
+            double midPos = (posLeft + posRight) * 0.5;
+            double buffer = 10.0 / 304.8;
+
+            Rebar best = null;
+            double bestDist = double.MaxValue;
+
+            foreach (var r in multiRebars)
+            {
+                BoundingBoxXYZ bb = r.get_BoundingBox(null);
+                if (bb == null) continue;
+
+                double axisPos = ((bb.Min + bb.Max) * 0.5).DotProduct(beamDir);
+                if (axisPos < posLeft - buffer || axisPos > posRight + buffer) continue;
+
+                double dist = Math.Abs(axisPos - midPos);
+                if (dist < bestDist) { bestDist = dist; best = r; }
+            }
+
+            if (best == null) { diamMm = 0; return 0; }
+
+            RebarBarType bt = doc.GetElement(best.GetTypeId()) as RebarBarType;
+            diamMm = (int)Math.Round((bt?.BarDiameter ?? 0) * 304.8);
+            return (int)Math.Round(best.MaxSpacing * 304.8);
+        }
+
+        // ── Lấy ref face cột ──────────────────────────────────────────────────────
         private (double pos, Reference rf) GetFaceRef(FamilyInstance col, XYZ beamDir, bool lookForMax)
         {
             if (col == null) return (0, null);
@@ -251,7 +292,6 @@ namespace StirrupDim
             double maxPos = Math.Max(bb.Min.DotProduct(beamDir), bb.Max.DotProduct(beamDir));
 
             const double parallelTol = 0.9;
-
             Reference bestRef = null;
             double bestPos = lookForMax ? double.MinValue : double.MaxValue;
 
@@ -263,11 +303,11 @@ namespace StirrupDim
                 IList<Reference> refList;
                 try { refList = col.GetReferences(refType); }
                 catch { continue; }
+
                 var rf = refList?.FirstOrDefault();
                 if (rf == null) continue;
 
                 double pos = normal.DotProduct(beamDir) > 0 ? maxPos : minPos;
-
                 if (lookForMax && pos > bestPos) { bestPos = pos; bestRef = rf; }
                 if (!lookForMax && pos < bestPos) { bestPos = pos; bestRef = rf; }
             }
@@ -275,6 +315,7 @@ namespace StirrupDim
             return (bestPos, bestRef);
         }
 
+        // ── Tìm ref trung tâm stirrup ─────────────────────────────────────────────
         private Reference GetCenterRef(Rebar rebar, View view)
         {
             BoundingBoxXYZ bb = rebar.get_BoundingBox(null);
@@ -316,6 +357,12 @@ namespace StirrupDim
         }
     }
 
+    public class GroupSelectionFilter : ISelectionFilter
+    {
+        public bool AllowElement(Element elem) => elem is Group;
+        public bool AllowReference(Reference r, XYZ p) => false;
+    }
+
     public class StructuralColumnSelectionFilter : ISelectionFilter
     {
         public bool AllowElement(Element elem)
@@ -327,7 +374,6 @@ namespace StirrupDim
     {
         public double AxisPos { get; set; }
         public int DiamMm { get; set; }
-        public int SpacingToNextMm { get; set; } // khoảng cách đến stirrup kế tiếp
         public Reference CenterRef { get; set; }
     }
 }
