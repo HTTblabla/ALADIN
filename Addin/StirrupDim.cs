@@ -40,6 +40,7 @@ namespace StirrupDim
                 }
 
                 // 2. Build StirrupInfo + sort
+                // Lưu thêm MaxSpacing từ chính stirrup Single để dùng cho label
                 var infos = new List<StirrupInfo>();
                 foreach (var rebar in singleRebars)
                 {
@@ -53,6 +54,9 @@ namespace StirrupDim
                     RebarBarType barType = doc.GetElement(rebar.GetTypeId()) as RebarBarType;
                     int diamMm = (int)Math.Round((barType?.BarDiameter ?? 0) * 304.8);
 
+                    // Lấy spacing từ rebar Single:
+                    // Single stirrup không có MaxSpacing hữu ích,
+                    // nên ta tính spacing = khoảng cách đến stirrup kế tiếp (gán sau khi sort)
                     infos.Add(new StirrupInfo
                     {
                         AxisPos = center.DotProduct(beamDir),
@@ -62,6 +66,14 @@ namespace StirrupDim
                 }
 
                 infos.Sort((a, b) => a.AxisPos.CompareTo(b.AxisPos));
+
+                // Tính spacing thực = khoảng cách giữa 2 stirrup liên tiếp (mm)
+                for (int i = 0; i < infos.Count - 1; i++)
+                {
+                    double spacingFt = infos[i + 1].AxisPos - infos[i].AxisPos;
+                    int spacingMm = (int)Math.Round(spacingFt * 304.8);
+                    infos[i].SpacingToNextMm = spacingMm;
+                }
 
                 if (infos.Count < 2)
                 {
@@ -85,12 +97,7 @@ namespace StirrupDim
                     catch (Autodesk.Revit.Exceptions.OperationCanceledException) { break; }
                 }
 
-                // 4. Gộp ref:
-                //    - Cột biên trái  (center < firstStirrup): chỉ lấy mặt PHẢI (gần stirrup)
-                //    - Cột giữa       (center nằm giữa dải stirrup): lấy cả 2 mặt trái + phải
-                //    - Cột biên phải  (center > lastStirrup):  chỉ lấy mặt TRÁI (gần stirrup)
-                //    Sau đó merge với stirrup refs rồi sort theo pos
-
+                // 4. Gộp ref
                 double firstPos = infos.First().AxisPos;
                 double lastPos = infos.Last().AxisPos;
 
@@ -104,19 +111,16 @@ namespace StirrupDim
 
                     if (colCenter < firstPos)
                     {
-                        // Cột biên trái: lấy mặt phải (inner face gần stirrup đầu)
                         var rf = GetFaceRef(col, beamDir, lookForMax: true);
                         if (rf.rf != null) allRefItems.Add(rf);
                     }
                     else if (colCenter > lastPos)
                     {
-                        // Cột biên phải: lấy mặt trái (inner face gần stirrup cuối)
                         var rf = GetFaceRef(col, beamDir, lookForMax: false);
                         if (rf.rf != null) allRefItems.Add(rf);
                     }
                     else
                     {
-                        // Cột giữa: lấy cả 2 mặt
                         var rfMin = GetFaceRef(col, beamDir, lookForMax: false);
                         var rfMax = GetFaceRef(col, beamDir, lookForMax: true);
                         if (rfMin.rf != null) allRefItems.Add(rfMin);
@@ -124,14 +128,11 @@ namespace StirrupDim
                     }
                 }
 
-                // Thêm stirrup refs
                 foreach (var info in infos)
                     allRefItems.Add((info.AxisPos, info.CenterRef));
 
-                // Sort theo pos
                 allRefItems.Sort((a, b) => a.pos.CompareTo(b.pos));
 
-                // Dedup (tol = 2mm)
                 const double dupTolFt = 2.0 / 304.8;
                 var deduped = new List<(double pos, Reference rf)>();
                 foreach (var item in allRefItems)
@@ -170,7 +171,7 @@ namespace StirrupDim
                         return Result.Failed;
                     }
 
-                    ApplyBelow(dim, infos, doc, beamDir);
+                    ApplyBelow(dim, deduped, infos);
 
                     tx.Commit();
                 }
@@ -186,8 +187,47 @@ namespace StirrupDim
             }
         }
 
-        // ── Lấy 1 ref plane cột: lookForMax=true → mặt phải (max pos), false → mặt trái (min pos)
-        // Dùng đúng logic gốc: GetReferences(Left/Right/Front/Back), lọc song song beamDir
+        // ── Gán Below chỉ cho segment nằm GIỮA 2 stirrup liên tiếp ──────────────
+        // Label = D{diam}@{spacing} lấy từ chính stirrup bên trái segment
+        private void ApplyBelow(Dimension dim,
+                                 List<(double pos, Reference rf)> dedupedRefs,
+                                 List<StirrupInfo> infos)
+        {
+            if (dim.Segments == null || dim.Segments.Size == 0) return;
+
+            const double tol = 2.0 / 304.8;
+
+            int segIdx = 0;
+            foreach (DimensionSegment seg in dim.Segments)
+            {
+                if (segIdx >= dedupedRefs.Count - 1) break;
+
+                double posLeft = dedupedRefs[segIdx].pos;
+                double posRight = dedupedRefs[segIdx + 1].pos;
+
+                // Tìm stirrup tương ứng với posLeft và posRight
+                var stirrupLeft = infos.FirstOrDefault(s => Math.Abs(s.AxisPos - posLeft) < tol);
+                var stirrupRight = infos.FirstOrDefault(s => Math.Abs(s.AxisPos - posRight) < tol);
+
+                // Chỉ gán label khi cả 2 đầu đều là stirrup
+                if (stirrupLeft != null && stirrupRight != null)
+                {
+                    // Diam lấy từ stirrup trái, spacing = khoảng cách thực giữa 2 stirrup
+                    int diamMm = stirrupLeft.DiamMm;
+                    int spacingMm = stirrupLeft.SpacingToNextMm;
+
+                    if (diamMm > 0 && spacingMm > 0)
+                    {
+                        string lbl = $"D{diamMm}@{spacingMm}";
+                        try { seg.Below = lbl; } catch { }
+                    }
+                }
+
+                segIdx++;
+            }
+        }
+
+        // ── Lấy 1 ref face cột: lookForMax=true → mặt phải, false → mặt trái ────
         private (double pos, Reference rf) GetFaceRef(FamilyInstance col, XYZ beamDir, bool lookForMax)
         {
             if (col == null) return (0, null);
@@ -233,68 +273,6 @@ namespace StirrupDim
             }
 
             return (bestPos, bestRef);
-        }
-
-        // ── Gán D@spacing vào seg.Below ──────────────────────────────────────────
-        private void ApplyBelow(Dimension dim, List<StirrupInfo> infos, Document doc, XYZ beamDir)
-        {
-            bool hasSegments = dim.Segments != null && dim.Segments.Size > 0;
-
-            if (!hasSegments)
-            {
-                if (infos.Count >= 2)
-                {
-                    string lbl = MakeLabel(infos[0], infos[1], doc, beamDir);
-                    if (lbl != null) try { dim.Below = lbl; } catch { }
-                }
-                return;
-            }
-
-            int i = 0;
-            foreach (DimensionSegment seg in dim.Segments)
-            {
-                if (i >= infos.Count - 1) break;
-                double segMm = (seg.Value ?? 0) * 304.8;
-                if (segMm >= 120)
-                {
-                    string lbl = MakeLabel(infos[i], infos[i + 1], doc, beamDir);
-                    if (lbl != null) try { seg.Below = lbl; } catch { }
-                }
-                i++;
-            }
-        }
-
-        private string MakeLabel(StirrupInfo left, StirrupInfo right, Document doc, XYZ beamDir)
-        {
-            double posMin = Math.Min(left.AxisPos, right.AxisPos);
-            double posMax = Math.Max(left.AxisPos, right.AxisPos);
-            double midPos = (posMin + posMax) * 0.5;
-            double buffer = 10.0 / 304.8;
-
-            Rebar best = null;
-            double bestDist = double.MaxValue;
-
-            foreach (Rebar r in new FilteredElementCollector(doc)
-                .OfClass(typeof(Rebar)).Cast<Rebar>()
-                .Where(r => r.LayoutRule != RebarLayoutRule.Single))
-            {
-                BoundingBoxXYZ bb = r.get_BoundingBox(null);
-                if (bb == null) continue;
-                double axisPos = ((bb.Min + bb.Max) * 0.5).DotProduct(beamDir);
-                if (axisPos < posMin - buffer || axisPos > posMax + buffer) continue;
-                double dist = Math.Abs(axisPos - midPos);
-                if (dist < bestDist) { bestDist = dist; best = r; }
-            }
-
-            if (best != null)
-            {
-                RebarBarType bt = doc.GetElement(best.GetTypeId()) as RebarBarType;
-                int diamMm = (int)Math.Round((bt?.BarDiameter ?? 0) * 304.8);
-                int spacingMm = (int)Math.Round(best.MaxSpacing * 304.8);
-                if (diamMm > 0 && spacingMm > 0) return $"D{diamMm}@{spacingMm}";
-            }
-
-            return null;
         }
 
         private Reference GetCenterRef(Rebar rebar, View view)
@@ -349,6 +327,7 @@ namespace StirrupDim
     {
         public double AxisPos { get; set; }
         public int DiamMm { get; set; }
+        public int SpacingToNextMm { get; set; } // khoảng cách đến stirrup kế tiếp
         public Reference CenterRef { get; set; }
     }
 }
