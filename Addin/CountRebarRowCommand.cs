@@ -21,11 +21,25 @@ namespace ALADIN
             UIDocument uiDocument = commandData.Application.ActiveUIDocument;
             Document document = uiDocument.Document;
 
-            List<Rebar> allRebars = CollectTargetRebars(document, uiDocument);
+            // ----------------------------------------------------------------
+            // Bước 1: Chọn chế độ lấy rebar
+            // ----------------------------------------------------------------
+            SelectionModeDialog modeDialog = new SelectionModeDialog();
+            if (modeDialog.ShowDialog() != DialogResult.OK)
+                return Result.Cancelled;
+
+            List<Rebar> allRebars;
+            if (modeDialog.UseByView)
+                allRebars = CollectRebarsByView(document);
+            else
+                allRebars = CollectTargetRebars(document, uiDocument);
+
             if (allRebars.Count == 0)
             {
-                TaskDialog.Show("ALADIN",
-                    "Select one or more rebar elements before running Count Rebar Row.");
+                string hint = modeDialog.UseByView
+                    ? "Không tìm thấy rebar nào trong view hiện tại."
+                    : "Select one or more rebar elements before running Count Rebar Row.";
+                TaskDialog.Show("ALADIN", hint);
                 return Result.Cancelled;
             }
 
@@ -144,6 +158,21 @@ namespace ALADIN
         }
 
         // ----------------------------------------------------------------
+        // Collection — By View (NEW)
+        // Lấy tất cả Rebar visible trong active view (không hidden, không filtered out)
+        // ----------------------------------------------------------------
+
+        private static List<Rebar> CollectRebarsByView(Document document)
+        {
+            Autodesk.Revit.DB.View activeView = document.ActiveView;
+            FilteredElementCollector collector = new FilteredElementCollector(document, activeView.Id);
+            return collector
+                .OfClass(typeof(Rebar))
+                .Cast<Rebar>()
+                .ToList();
+        }
+
+        // ----------------------------------------------------------------
         // Diameter helpers
         // ----------------------------------------------------------------
 
@@ -185,7 +214,7 @@ namespace ALADIN
         }
 
         // ----------------------------------------------------------------
-        // Collection
+        // Collection — By Selection (unchanged)
         // ----------------------------------------------------------------
 
         private static List<Rebar> CollectTargetRebars(Document document, UIDocument uiDocument)
@@ -262,8 +291,6 @@ namespace ALADIN
             double vLen = vector.GetLength();
             vector = vLen < GeometryTolerance ? XYZ.Zero : vector.Normalize();
 
-            // Lấy Z từ thân chính (curve có planLen lớn nhất)
-            // → Tránh bị ảnh hưởng bởi hook cong xuống làm Z endpoint khác nhau
             Curve mainBodyCurve = null;
             double maxBodyPlanLen = 0.0;
             foreach (Curve c in curves)
@@ -315,7 +342,6 @@ namespace ALADIN
                 false, false, false, MultiplanarOption.IncludeAllMultiplanarCurves, 0);
             if (curves.Count == 0) return null;
 
-            // Thân chính = curve có planLen lớn nhất
             Curve mainCurve = null;
             double maxPlanLen = 0.0;
             foreach (Curve curve in curves)
@@ -325,13 +351,11 @@ namespace ALADIN
             }
             if (mainCurve == null) return null;
 
-            // Hướng trục chính
             XYZ axisDir = ProjectToPlan(mainCurve.GetEndPoint(1) - mainCurve.GetEndPoint(0));
             if (axisDir.GetLength() < GeometryTolerance) return null;
             axisDir = axisDir.Normalize();
             if (ShouldFlip(axisDir)) axisDir = axisDir.Negate();
 
-            // Chiếu endpoints lên trục
             double minLocalX = double.MaxValue;
             double maxLocalX = double.MinValue;
             foreach (Curve curve in curves)
@@ -409,7 +433,6 @@ namespace ALADIN
         {
             List<string> parts = new List<string>();
 
-            // tìm trục chính
             Curve mainCurve = null;
             double maxLen = 0;
 
@@ -433,7 +456,6 @@ namespace ALADIN
 
             XYZ axis = ProjectToPlan(mainEnd - mainStart).Normalize();
 
-            // normalize chiều trục chính
             if (ShouldFlip(axis))
             {
                 axis = axis.Negate();
@@ -443,7 +465,6 @@ namespace ALADIN
                 mainEnd = tmp;
             }
 
-            // Z reference = Z của thân chính → Z tương đối
             double refZ = mainStart.Z;
 
             foreach (Curve curve in curves)
@@ -451,11 +472,9 @@ namespace ALADIN
                 XYZ p0 = curve.GetEndPoint(0);
                 XYZ p1 = curve.GetEndPoint(1);
 
-                // Vị trí dọc theo trục chính
                 double x0 = (p0 - mainStart).DotProduct(axis);
                 double x1 = (p1 - mainStart).DotProduct(axis);
 
-                // Normalize thứ tự
                 if (x0 > x1)
                 {
                     double tx = x0; x0 = x1; x1 = tx;
@@ -465,12 +484,8 @@ namespace ALADIN
                 long qx0 = (long)Math.Round(x0 / GeometryTolerance);
                 long qx1 = (long)Math.Round(x1 / GeometryTolerance);
 
-                // Hook / curve vuông góc với thân: x0 == x1
-                // → KHÔNG encode vị trí x để 2 thanh ngược chiều vẫn match
-                // Thân chính: x0 != x1 → encode vị trí x để phân biệt
                 if (qx0 == qx1)
                 {
-                    // Hook: chỉ dùng type + z_rel + length (bỏ vị trí x)
                     long qz0 = (long)Math.Round((p0.Z - refZ) / GeometryTolerance);
                     long qz1 = (long)Math.Round((p1.Z - refZ) / GeometryTolerance);
                     if (qz0 > qz1) { long tmp = qz0; qz0 = qz1; qz1 = tmp; }
@@ -481,7 +496,6 @@ namespace ALADIN
                 }
                 else
                 {
-                    // Thân + transition arc: encode đủ x + z_rel + length
                     parts.Add(string.Join(",",
                         curve.GetType().Name,
                         qx0, qx1,
@@ -496,29 +510,14 @@ namespace ALADIN
             return string.Join(";", parts);
         }
 
-        // Geometry signature cho thép giá:
-        // - Dùng chiều dài curve (bỏ hướng) → hook ngược chiều vẫn cùng nhóm
-        // - Dùng offset vị trí từng curve dọc theo trục → hook ở đầu khác → khác nhóm
-        //
-        // TH1 đảo chiều:
-        //   A: start---end  hook trái  → offset hook ≈ 0
-        //   B: end---start  hook trái  → axis normalized giống → offset hook ≈ 0 → SAME
-        //   A: start---end  hook trái  → offset ≈ 0
-        //   B: end---start  hook phải  → offset ≈ span → DIFFERENT
-        //
-        // TH2 cùng chiều:
-        //   A: start---end  hook phải  → offset ≈ span
-        //   B: start---end  hook trái  → offset ≈ 0 → DIFFERENT
         private static string BuildSupportGeometrySignature(
             IEnumerable<Curve> curves, XYZ axisDir, double minLocalX)
         {
             List<string> parts = new List<string>();
             foreach (Curve curve in curves)
             {
-                // Centroid của curve chiếu lên trục chính
                 XYZ mid = curve.Evaluate(0.5, true);
                 double localX = mid.X * axisDir.X + mid.Y * axisDir.Y;
-                // Offset từ đầu span (minLocalX) → vị trí tương đối dọc thanh
                 double offset = localX - minLocalX;
 
                 parts.Add(string.Join(",",
@@ -587,6 +586,86 @@ namespace ALADIN
             public double MaxLocalX { get; }
             public XYZ StartXYZ { get; }
             public XYZ EndXYZ { get; }
+        }
+    }
+
+    // ====================================================================
+    // NEW: Dialog chọn chế độ lấy rebar
+    // ====================================================================
+
+    public class SelectionModeDialog : System.Windows.Forms.Form
+    {
+        private System.Windows.Forms.RadioButton _radioSelection;
+        private System.Windows.Forms.RadioButton _radioByView;
+        private System.Windows.Forms.Button _btnOk;
+        private System.Windows.Forms.Button _btnCancel;
+
+        public bool UseByView => _radioByView.Checked;
+
+        public SelectionModeDialog()
+        {
+            this.Text = "ALADIN – Chọn chế độ";
+            this.Width = 340;
+            this.Height = 190;
+            this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
+            this.MaximizeBox = false;
+            this.MinimizeBox = false;
+            this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
+            this.Font = new System.Drawing.Font("Tahoma", 9f);
+
+            var lblTitle = new System.Windows.Forms.Label
+            {
+                Text = "Lấy rebar từ đâu?",
+                Left = 16,
+                Top = 14,
+                Width = 290,
+                Height = 20,
+                Font = new System.Drawing.Font("Tahoma", 9f, System.Drawing.FontStyle.Bold)
+            };
+
+            _radioSelection = new System.Windows.Forms.RadioButton
+            {
+                Text = "1. Chọn đối tượng (Selection hiện tại)",
+                Left = 16,
+                Top = 42,
+                Width = 290,
+                Height = 22,
+                Checked = true
+            };
+
+            _radioByView = new System.Windows.Forms.RadioButton
+            {
+                Text = "2. By View (toàn bộ rebar trong view)",
+                Left = 16,
+                Top = 68,
+                Width = 290,
+                Height = 22
+            };
+
+            _btnOk = new System.Windows.Forms.Button
+            {
+                Text = "OK",
+                Left = 148,
+                Top = 106,
+                Width = 80,
+                Height = 28,
+                DialogResult = System.Windows.Forms.DialogResult.OK
+            };
+
+            _btnCancel = new System.Windows.Forms.Button
+            {
+                Text = "Cancel",
+                Left = 238,
+                Top = 106,
+                Width = 80,
+                Height = 28,
+                DialogResult = System.Windows.Forms.DialogResult.Cancel
+            };
+
+            this.AcceptButton = _btnOk;
+            this.CancelButton = _btnCancel;
+            this.Controls.AddRange(new System.Windows.Forms.Control[]
+                { lblTitle, _radioSelection, _radioByView, _btnOk, _btnCancel });
         }
     }
 
@@ -821,7 +900,6 @@ namespace ALADIN
                     : System.Drawing.Color.MistyRose;
             };
 
-            // Tooltip show full RowKey khi hover
             var toolTip = new System.Windows.Forms.ToolTip { AutomaticDelay = 200, AutoPopDelay = 10000 };
             grid.CellMouseEnter += (s, ev) =>
             {

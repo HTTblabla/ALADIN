@@ -113,12 +113,13 @@ namespace StirrupDim
                     catch (Autodesk.Revit.Exceptions.OperationCanceledException) { break; }
                 }
 
-                // 4. Gộp ref cột + stirrup
+                // 4. Gộp ref cột + dầm vuông góc + stirrup
                 double firstPos = infos.First().AxisPos;
                 double lastPos = infos.Last().AxisPos;
 
                 var allRefItems = new List<(double pos, Reference rf)>();
 
+                // Cột
                 foreach (var col in pickedCols)
                 {
                     BoundingBoxXYZ bb = col.get_BoundingBox(null);
@@ -141,6 +142,47 @@ namespace StirrupDim
                         var rfMax = GetFaceRef(col, beamDir, lookForMax: true);
                         if (rfMin.rf != null) allRefItems.Add(rfMin);
                         if (rfMax.rf != null) allRefItems.Add(rfMax);
+                    }
+                }
+
+                // Dầm vuông góc trong view – lấy ref Front + Back
+                var beams = new FilteredElementCollector(doc, view.Id)
+                    .OfCategory(BuiltInCategory.OST_StructuralFraming)
+                    .WhereElementIsNotElementType()
+                    .Cast<FamilyInstance>()
+                    .ToList();
+
+                foreach (var beam in beams)
+                {
+                    BoundingBoxXYZ bb = beam.get_BoundingBox(null);
+                    if (bb == null) continue;
+
+                    foreach (var refType in new[]
+                    {
+                        FamilyInstanceReferenceType.Front,
+                        FamilyInstanceReferenceType.Back
+                    })
+                    {
+                        IList<Reference> refList;
+                        try { refList = beam.GetReferences(refType); }
+                        catch { continue; }
+                        if (refList == null) continue;
+
+                        foreach (var rf in refList)
+                        {
+                            // Ước lượng vị trí ref plane từ BBox theo beamDir
+                            Transform tf = beam.GetTransform();
+                            XYZ yDir = tf.BasisY.Normalize();
+                            double minPos = Math.Min(bb.Min.DotProduct(beamDir), bb.Max.DotProduct(beamDir));
+                            double maxPos = Math.Max(bb.Min.DotProduct(beamDir), bb.Max.DotProduct(beamDir));
+
+                            // Front thường là -Y, Back là +Y của family
+                            double pos = refType == FamilyInstanceReferenceType.Front
+                                ? (yDir.DotProduct(beamDir) < 0 ? maxPos : minPos)
+                                : (yDir.DotProduct(beamDir) < 0 ? minPos : maxPos);
+
+                            allRefItems.Add((pos, rf));
+                        }
                     }
                 }
 
@@ -269,9 +311,9 @@ namespace StirrupDim
         }
 
         // ── Lấy ref face cột ──────────────────────────────────────────────────────
-        private (double pos, Reference rf) GetFaceRef(FamilyInstance col, XYZ beamDir, bool lookForMax)
+        private (double pos, Reference rf) GetFaceRef(FamilyInstance elem, XYZ beamDir, bool lookForMax)
         {
-            if (col == null) return (0, null);
+            if (elem == null) return (0, null);
 
             var refTypeInfo = new[]
             {
@@ -281,8 +323,8 @@ namespace StirrupDim
                 (FamilyInstanceReferenceType.Back,   1, false),
             };
 
-            Transform tf = col.GetTransform();
-            BoundingBoxXYZ bb = col.get_BoundingBox(null);
+            Transform tf = elem.GetTransform();
+            BoundingBoxXYZ bb = elem.get_BoundingBox(null);
             if (bb == null) return (0, null);
 
             XYZ xDir = tf.BasisX.Normalize();
@@ -301,7 +343,7 @@ namespace StirrupDim
                 if (Math.Abs(normal.DotProduct(beamDir)) < parallelTol) continue;
 
                 IList<Reference> refList;
-                try { refList = col.GetReferences(refType); }
+                try { refList = elem.GetReferences(refType); }
                 catch { continue; }
 
                 var rf = refList?.FirstOrDefault();
