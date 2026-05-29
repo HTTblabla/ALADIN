@@ -52,6 +52,13 @@ namespace ALADIN
              "Dim Stirrup",
              typeof(StirrupDimCommand).FullName,
              "Dim Stirrup in View.");
+            AddPushButton(
+          panel,
+          assemblyPath,
+          "ALADIN.EditSlopeFloor",
+          "EditSlopeFloor",
+          typeof(SyncFloorSlopeCommand).FullName,
+          "EditSlopeFloor.");
             //AddPushButton(
             //    panel,
             //    assemblyPath,
