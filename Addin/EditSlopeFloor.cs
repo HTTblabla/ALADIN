@@ -7,6 +7,7 @@ using Autodesk.Revit.UI;
 using Autodesk.Revit.UI.Selection;
 
 namespace ALADIN
+
 {
     // ═══════════════════════════════════════════════════════════════════════════
     //  SELECTION FILTER
@@ -22,8 +23,12 @@ namespace ALADIN
     // ═══════════════════════════════════════════════════════════════════════════
     internal class SlopeArrowSnapshot
     {
-        public XYZ TailPoint { get; set; }  // tọa độ tuyệt đối
+        public XYZ TailPoint { get; set; }
         public XYZ HeadPoint { get; set; }
+        public XYZ TailOffsetFromFloorMin { get; set; }
+        public XYZ HeadOffsetFromFloorMin { get; set; }
+        public UV TailRatioInFloor { get; set; }
+        public UV HeadRatioInFloor { get; set; }
         public int SpecifyValue { get; set; }  // 0 = Slope, 1 = Height at Head
         public double TailHeightOffset { get; set; }
         public double HeadHeightOffset { get; set; }
@@ -75,6 +80,10 @@ namespace ALADIN
             TaskDialog.Show("DEBUG — Snapshot sàn chuẩn",
                 $"TailPoint: {snap.TailPoint?.ToString() ?? "null"}\n" +
                 $"HeadPoint: {snap.HeadPoint?.ToString() ?? "null"}\n" +
+                $"TailOffset: {snap.TailOffsetFromFloorMin?.ToString() ?? "null"}\n" +
+                $"HeadOffset: {snap.HeadOffsetFromFloorMin?.ToString() ?? "null"}\n" +
+                $"TailRatio: {FormatUV(snap.TailRatioInFloor)}\n" +
+                $"HeadRatio: {FormatUV(snap.HeadRatioInFloor)}\n" +
                 $"Specify: {snap.SpecifyValue} (0=Slope, 1=HeightAtHead)\n" +
                 $"SlopeValue: {snap.SlopeValue}\n" +
                 $"TailHeightOffset: {snap.TailHeightOffset}\n" +
@@ -188,11 +197,10 @@ namespace ALADIN
             Line curLine = arrow.GeometryCurve as Line;
             double z = curLine?.GetEndPoint(0).Z ?? 0;
 
-            XYZ newTail = new XYZ(snap.TailPoint.X, snap.TailPoint.Y, z);
-            XYZ newHead = new XYZ(snap.HeadPoint.X, snap.HeadPoint.Y, z);
+            Line targetLine = BuildSlopeArrowLineForFloor(doc, floor, snap, z);
 
             // Update geometry đường mũi tên
-            arrow.SetGeometryCurve(Line.CreateBound(newTail, newHead), false);
+            arrow.SetGeometryCurve(targetLine, false);
 
             // Update tất cả parameters
             SetArrowParams(doc, arrow, snap);
@@ -215,11 +223,9 @@ namespace ALADIN
             // Backup params cần giữ lại
             var backup = BackupParams(oldFloor);
 
-            // slopeArrow phải là đường nằm ngang (Z = 0)
-            // Hướng tail → head xác định chiều dốc
-            Line slopeArrowLine = Line.CreateBound(
-                new XYZ(snap.TailPoint.X, snap.TailPoint.Y, 0),
-                new XYZ(snap.HeadPoint.X, snap.HeadPoint.Y, 0));
+            // Floor.Create requires a horizontal slope arrow. XY is remapped
+            // from the source floor footprint to this target floor footprint.
+            Line slopeArrowLine = BuildSlopeArrowLineForFloor(doc, oldFloor, snap, 0);
 
             // slope = rise/run (dương = dốc từ tail lên head)
             double slope = snap.SlopeValue;
@@ -281,10 +287,17 @@ namespace ALADIN
             if (arrow == null) return null;
 
             Line line = arrow.GeometryCurve as Line;
+            if (line == null) return null;
+
+            FloorPlanBounds bounds = GetFloorPlanBounds(doc, floor);
             var snap = new SlopeArrowSnapshot
             {
-                TailPoint = line?.GetEndPoint(0) ?? XYZ.Zero,
-                HeadPoint = line?.GetEndPoint(1) ?? XYZ.Zero,
+                TailPoint = line.GetEndPoint(0),
+                HeadPoint = line.GetEndPoint(1),
+                TailOffsetFromFloorMin = GetOffsetFromFloorMin(line.GetEndPoint(0), bounds),
+                HeadOffsetFromFloorMin = GetOffsetFromFloorMin(line.GetEndPoint(1), bounds),
+                TailRatioInFloor = GetRatioInFloor(line.GetEndPoint(0), bounds),
+                HeadRatioInFloor = GetRatioInFloor(line.GetEndPoint(1), bounds),
                 SpecifyValue = arrow.LookupParameter("Specify")?.AsInteger() ?? 1,
                 TailHeightOffset = arrow.LookupParameter("Height Offset at Tail")?.AsDouble() ?? 0,
                 HeadHeightOffset = arrow.LookupParameter("Height Offset at Head")?.AsDouble() ?? 0,
@@ -302,19 +315,119 @@ namespace ALADIN
             return snap;
         }
 
+        private Line BuildSlopeArrowLineForFloor(Document doc, Floor floor, SlopeArrowSnapshot snap, double z)
+        {
+            FloorPlanBounds bounds = GetFloorPlanBounds(doc, floor);
+            XYZ tail = PointFromFloorRatio(bounds, snap.TailRatioInFloor, z);
+            XYZ head = PointFromFloorRatio(bounds, snap.HeadRatioInFloor, z);
+
+            if (tail.DistanceTo(head) < 1e-9)
+                throw new InvalidOperationException("Slope arrow tail/head are too close after coordinate remap.");
+
+            return Line.CreateBound(tail, head);
+        }
+
+        private static XYZ GetOffsetFromFloorMin(XYZ point, FloorPlanBounds bounds)
+        {
+            return new XYZ(point.X - bounds.MinX, point.Y - bounds.MinY, 0);
+        }
+
+        private static XYZ PointFromFloorMin(FloorPlanBounds bounds, XYZ offset, double z)
+        {
+            return new XYZ(bounds.MinX + offset.X, bounds.MinY + offset.Y, z);
+        }
+
+        private static UV GetRatioInFloor(XYZ point, FloorPlanBounds bounds)
+        {
+            double u = bounds.Width > 1e-9 ? (point.X - bounds.MinX) / bounds.Width : 0;
+            double v = bounds.Height > 1e-9 ? (point.Y - bounds.MinY) / bounds.Height : 0;
+            return new UV(u, v);
+        }
+
+        private static XYZ PointFromFloorRatio(FloorPlanBounds bounds, UV ratio, double z)
+        {
+            return new XYZ(
+                bounds.MinX + ratio.U * bounds.Width,
+                bounds.MinY + ratio.V * bounds.Height,
+                z);
+        }
+
+        private FloorPlanBounds GetFloorPlanBounds(Document doc, Floor floor)
+        {
+            try
+            {
+                IList<CurveLoop> profile = GetFloorProfile(doc, floor);
+                double minX = double.MaxValue;
+                double minY = double.MaxValue;
+                double maxX = double.MinValue;
+                double maxY = double.MinValue;
+
+                foreach (CurveLoop loop in profile)
+                {
+                    foreach (Curve curve in loop)
+                    {
+                        foreach (XYZ point in curve.Tessellate())
+                        {
+                            minX = Math.Min(minX, point.X);
+                            minY = Math.Min(minY, point.Y);
+                            maxX = Math.Max(maxX, point.X);
+                            maxY = Math.Max(maxY, point.Y);
+                        }
+                    }
+                }
+
+                if (minX < double.MaxValue && minY < double.MaxValue &&
+                    maxX > double.MinValue && maxY > double.MinValue)
+                    return new FloorPlanBounds(minX, minY, maxX, maxY);
+            }
+            catch
+            {
+                // Fallback below uses the element bounding box when profile extraction is unavailable.
+            }
+
+            BoundingBoxXYZ bbox = floor.get_BoundingBox(null);
+            if (bbox == null)
+                throw new InvalidOperationException("Không lấy được bounds của sàn để remap slope arrow.");
+
+            return new FloorPlanBounds(bbox.Min.X, bbox.Min.Y, bbox.Max.X, bbox.Max.Y);
+        }
+
         private ModelCurve FindSlopeArrowTTT(Document doc, Floor floor)
         {
-            ModelCurve result = null;
-            using (var tx = new Transaction(doc, "TTT"))
+            // Lấy tất cả dependent elements TRƯỚC khi xóa
+            // vì sau doc.Delete() thì doc.GetElement() trả về null
+            var candidates = new List<(ElementId id, string elType, string catName, ModelCurve mc)>();
+
+            IList<ElementId> depIds = floor.GetDependentElements(null);
+            foreach (var id in depIds)
             {
-                tx.Start();
-                foreach (var id in doc.Delete(floor.Id))
-                {
-                    if (doc.GetElement(id) is ModelCurve mc && IsSlopeArrow(mc))
-                    { result = mc; break; }
-                }
-                tx.RollBack();
+                Element el = doc.GetElement(id);
+                if (el == null) continue;
+                string catName = el.Category?.Name ?? "no-cat";
+                string elType = el.GetType().Name;
+                ModelCurve mc = el as ModelCurve;
+                candidates.Add((id, elType, catName, mc));
             }
+
+            // Tìm slope arrow trong danh sách dependent elements
+            ModelCurve result = null;
+            var debugLines = new List<string>();
+
+            foreach (var (id, elType, catName, mc) in candidates)
+            {
+                bool isSlope = mc != null && IsSlopeArrow(mc);
+                debugLines.Add($"  Id={id.IntegerValue} | {elType} | cat={catName} | IsSlopeArrow={isSlope}");
+                if (isSlope && result == null) result = mc;
+            }
+
+            // Hiển thị debug nếu không tìm thấy
+            if (result == null)
+            {
+                string msg = $"Floor {floor.Id.IntegerValue}: {candidates.Count} dependent elements\n" +
+                             string.Join("\n", debugLines.Take(30));
+                TaskDialog.Show("DEBUG — Dependent Elements", msg);
+            }
+
             return result;
         }
 
@@ -459,6 +572,35 @@ namespace ALADIN
                 return new FilteredElementCollector(doc).OfClass(typeof(Level))
                     .Cast<Level>().FirstOrDefault(l => l.Name == name)?.Id;
             return null;
+        }
+
+        private static string FormatUV(UV uv)
+        {
+            if (uv == null) return "null";
+            return $"({uv.U:0.####}, {uv.V:0.####})";
+        }
+
+        private class FloorPlanBounds
+        {
+            public FloorPlanBounds(double minX, double minY, double maxX, double maxY)
+            {
+                MinX = minX;
+                MinY = minY;
+                MaxX = maxX;
+                MaxY = maxY;
+            }
+
+            public double MinX { get; }
+
+            public double MinY { get; }
+
+            public double MaxX { get; }
+
+            public double MaxY { get; }
+
+            public double Width => MaxX - MinX;
+
+            public double Height => MaxY - MinY;
         }
     }
 

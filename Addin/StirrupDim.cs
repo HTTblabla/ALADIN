@@ -80,7 +80,7 @@ namespace StirrupDim
 
                     XYZ center = (bb.Min + bb.Max) * 0.5;
                     RebarBarType barType = doc.GetElement(rebar.GetTypeId()) as RebarBarType;
-                    int diamMm = (int)Math.Round((barType?.BarDiameter ?? 0) * 304.8);
+                    int diamMm = (int)Math.Round(GetBarDiameter(barType) * 304.8);
 
                     infos.Add(new StirrupInfo
                     {
@@ -306,8 +306,30 @@ namespace StirrupDim
             if (best == null) { diamMm = 0; return 0; }
 
             RebarBarType bt = doc.GetElement(best.GetTypeId()) as RebarBarType;
-            diamMm = (int)Math.Round((bt?.BarDiameter ?? 0) * 304.8);
+            diamMm = (int)Math.Round(GetBarDiameter(bt) * 304.8);
             return (int)Math.Round(best.MaxSpacing * 304.8);
+        }
+
+        private double GetBarDiameter(RebarBarType barType)
+        {
+            if (barType == null) return 0;
+
+            string[] parameterNames =
+            {
+                "Bar Diameter",
+                "Model Bar Diameter",
+                "Nominal Diameter",
+                "Diameter"
+            };
+
+            foreach (string name in parameterNames)
+            {
+                Parameter parameter = barType.LookupParameter(name);
+                if (parameter != null && parameter.StorageType == StorageType.Double)
+                    return parameter.AsDouble();
+            }
+
+            return 0;
         }
 
         // ── Lấy ref face cột ──────────────────────────────────────────────────────
