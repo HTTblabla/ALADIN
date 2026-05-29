@@ -8,405 +8,471 @@ using Autodesk.Revit.UI.Selection;
 
 namespace ALADIN
 {
-    /// <summary>
-    /// Lọc chỉ cho phép chọn Floor khi pick
-    /// </summary>
+    // ═══════════════════════════════════════════════════════════════════════════
+    //  SELECTION FILTER
+    // ═══════════════════════════════════════════════════════════════════════════
     public class FloorSelectionFilter : ISelectionFilter
     {
         public bool AllowElement(Element elem) => elem is Floor;
         public bool AllowReference(Reference reference, XYZ position) => false;
     }
 
-    /// <summary>
-    /// Command đồng bộ slope arrow từ sàn mẫu sang nhiều sàn đích.
-    /// Flow: Pick sàn mẫu → Pick nhiều sàn đích → Sync slope arrows tự động.
-    ///
-    /// Cơ chế:
-    /// - Đọc tất cả Slope Arrow (ModelCurve có FamilySymbol là slope arrow) thuộc sàn mẫu
-    ///   thông qua SubElements của sàn.
-    /// - Với mỗi sàn đích: tìm slope arrow tương ứng (theo vị trí tương đối trong boundary),
-    ///   sau đó cập nhật parameter "Specify" / tail offset / head offset cho khớp với mẫu.
-    /// - KHÔNG xóa hay vẽ lại sketch — chỉ edit parameter của slope arrow hiện có.
-    /// </summary>
+    // ═══════════════════════════════════════════════════════════════════════════
+    //  SLOPE ARROW SNAPSHOT
+    // ═══════════════════════════════════════════════════════════════════════════
+    internal class SlopeArrowSnapshot
+    {
+        public XYZ TailPoint { get; set; }  // tọa độ tuyệt đối
+        public XYZ HeadPoint { get; set; }
+        public int SpecifyValue { get; set; }  // 0 = Slope, 1 = Height at Head
+        public double TailHeightOffset { get; set; }
+        public double HeadHeightOffset { get; set; }
+        public double SlopeValue { get; set; }  // rise/run
+        public ElementId TailLevelId { get; set; }
+        public ElementId HeadLevelId { get; set; }
+        public string TailLevelName { get; set; }
+        public string HeadLevelName { get; set; }
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════════
+    //  MAIN COMMAND
+    // ═══════════════════════════════════════════════════════════════════════════
     [Transaction(TransactionMode.Manual)]
     [Regeneration(RegenerationOption.Manual)]
     public class SyncFloorSlopeCommand : IExternalCommand
     {
         public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
         {
-            UIApplication uiApp = commandData.Application;
-            UIDocument uiDoc = uiApp.ActiveUIDocument;
+            UIDocument uiDoc = commandData.Application.ActiveUIDocument;
             Document doc = uiDoc.Document;
 
+            // ── Bước 1: Pick sàn chuẩn ───────────────────────────────────────
+            TaskDialog.Show("Sync Floor Slope — Bước 1/2",
+                "Click chọn SÀN CHUẨN (đã có slope arrow đúng).");
+
+            Reference srcRef;
             try
             {
-                // ── BƯỚC 1: Pick sàn mẫu ──────────────────────────────────────────────
-                TaskDialog.Show("Sync Floor Slope",
-                    "Bước 1/2: Click chọn SÀN MẪU (sàn có slope arrow đúng).");
-
-                Reference sourceRef;
-                try
-                {
-                    sourceRef = uiDoc.Selection.PickObject(
-                        ObjectType.Element,
-                        new FloorSelectionFilter(),
-                        "Chọn SÀN MẪU rồi nhấn Esc hoặc Enter để tiếp tục");
-                }
-                catch (Autodesk.Revit.Exceptions.OperationCanceledException)
-                {
-                    return Result.Cancelled;
-                }
-
-                Floor sourceFloor = doc.GetElement(sourceRef) as Floor;
-                if (sourceFloor == null)
-                {
-                    message = "Phần tử chọn không phải Floor.";
-                    return Result.Failed;
-                }
-
-                // Đọc slope arrow data từ sàn mẫu
-                SlopeArrowData sourceSlope = ExtractSlopeArrowData(doc, sourceFloor);
-                if (sourceSlope == null)
-                {
-                    TaskDialog.Show("Thông báo",
-                        "Sàn mẫu không có Slope Arrow.\n" +
-                        "Hãy vào Edit Floor → vẽ slope arrow trước.");
-                    return Result.Failed;
-                }
-
-                // ── BƯỚC 2: Pick nhiều sàn đích ───────────────────────────────────────
-                TaskDialog.Show("Sync Floor Slope",
-                    "Bước 2/2: Giữ Ctrl và click chọn các SÀN ĐÍCH cần đồng bộ.\n" +
-                    "Nhấn Finish (nút xanh) khi chọn xong.");
-
-                IList<Reference> targetRefs;
-                try
-                {
-                    targetRefs = uiDoc.Selection.PickObjects(
-                        ObjectType.Element,
-                        new FloorSelectionFilter(),
-                        "Chọn các SÀN ĐÍCH (Ctrl+click nhiều sàn), nhấn Finish khi xong");
-                }
-                catch (Autodesk.Revit.Exceptions.OperationCanceledException)
-                {
-                    return Result.Cancelled;
-                }
-
-                if (targetRefs == null || targetRefs.Count == 0)
-                {
-                    TaskDialog.Show("Thông báo", "Không có sàn đích nào được chọn.");
-                    return Result.Cancelled;
-                }
-
-                // ── BƯỚC 3: Sync slope arrow sang từng sàn đích ───────────────────────
-                int successCount = 0;
-                int skipCount = 0;
-                var errorMessages = new List<string>();
-
-                using (Transaction tx = new Transaction(doc, "Sync Floor Slope Arrows"))
-                {
-                    tx.Start();
-
-                    foreach (Reference targetRef in targetRefs)
-                    {
-                        Floor targetFloor = doc.GetElement(targetRef) as Floor;
-                        if (targetFloor == null || targetFloor.Id == sourceFloor.Id)
-                        {
-                            skipCount++;
-                            continue;
-                        }
-
-                        try
-                        {
-                            bool ok = ApplySlopeArrowData(doc, targetFloor, sourceSlope);
-                            if (ok) successCount++;
-                            else
-                            {
-                                skipCount++;
-                                errorMessages.Add($"Floor Id {targetFloor.Id}: không tìm thấy slope arrow.");
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            errorMessages.Add($"Floor Id {targetFloor.Id}: {ex.Message}");
-                            skipCount++;
-                        }
-                    }
-
-                    tx.Commit();
-                }
-
-                // ── Báo kết quả ───────────────────────────────────────────────────────
-                string resultMsg = $"✅ Đồng bộ thành công: {successCount} sàn\n";
-                if (skipCount > 0)
-                    resultMsg += $"⚠️ Bỏ qua / lỗi: {skipCount} sàn\n";
-                if (errorMessages.Count > 0)
-                    resultMsg += "\nChi tiết:\n" + string.Join("\n", errorMessages);
-
-                TaskDialog.Show("Sync Floor Slope - Hoàn tất", resultMsg);
-                return Result.Succeeded;
+                srcRef = uiDoc.Selection.PickObject(ObjectType.Element,
+                    new FloorSelectionFilter(), "Chọn SÀN CHUẨN");
             }
-            catch (Exception ex)
+            catch (Autodesk.Revit.Exceptions.OperationCanceledException) { return Result.Cancelled; }
+
+            Floor srcFloor = doc.GetElement(srcRef) as Floor;
+            if (srcFloor == null) { message = "Không phải Floor."; return Result.Failed; }
+
+            // Đọc slope arrow từ sàn chuẩn bằng TTT
+            SlopeArrowSnapshot snap = ReadSnapshotTTT(doc, srcFloor);
+            if (snap == null)
             {
-                message = ex.Message;
+                TaskDialog.Show("Lỗi",
+                    "Sàn chuẩn KHÔNG có Slope Arrow.\n" +
+                    "Hãy vào Edit Floor → vẽ slope arrow thủ công trước.");
                 return Result.Failed;
             }
-        }
 
-        // ════════════════════════════════════════════════════════════════════════════
-        //  DATA MODEL
-        // ════════════════════════════════════════════════════════════════════════════
+            // Debug: xác nhận snapshot đọc được từ sàn chuẩn
+            TaskDialog.Show("DEBUG — Snapshot sàn chuẩn",
+                $"TailPoint: {snap.TailPoint?.ToString() ?? "null"}\n" +
+                $"HeadPoint: {snap.HeadPoint?.ToString() ?? "null"}\n" +
+                $"Specify: {snap.SpecifyValue} (0=Slope, 1=HeightAtHead)\n" +
+                $"SlopeValue: {snap.SlopeValue}\n" +
+                $"TailHeightOffset: {snap.TailHeightOffset}\n" +
+                $"HeadHeightOffset: {snap.HeadHeightOffset}\n" +
+                $"TailLevel: {snap.TailLevelName ?? "null"}\n" +
+                $"HeadLevel: {snap.HeadLevelName ?? "null"}");
 
-        /// <summary>
-        /// Chứa toàn bộ thông tin slope arrow cần copy sang sàn đích.
-        /// </summary>
-        private class SlopeArrowData
-        {
-            // Vị trí tương đối của tail/head so với bounding box của sàn (0..1)
-            // → dùng để map sang sàn đích có kích thước khác
-            public XYZ TailPointRelative { get; set; }   // điểm gốc mũi tên (tail)
-            public XYZ HeadPointRelative { get; set; }   // điểm đầu mũi tên (head)
+            // ── Bước 2: Pick nhiều sàn đích ──────────────────────────────────
+            TaskDialog.Show("Sync Floor Slope — Bước 2/2",
+                "Giữ Ctrl và click chọn các SÀN ĐÍCH cần đồng bộ.\nNhấn Finish khi xong.");
 
-            // Offset cao độ
-            public double TailHeightOffset { get; set; } // "Height Offset at Tail"
-            public double HeadHeightOffset { get; set; } // "Height Offset at Head"  (nếu dùng)
-
-            // Specify level or slope
-            public int SpecifyValue { get; set; }        // 0 = Slope, 1 = Height at Head
-
-            // Slope value (khi Specify = Slope)
-            public double SlopeValue { get; set; }
-
-            // Id của slope arrow element (ModelCurve) trong sàn mẫu
-            public ElementId SourceArrowId { get; set; }
-
-            // Bounding box sàn mẫu (để tính tọa độ tương đối)
-            public BoundingBoxXYZ SourceBBox { get; set; }
-        }
-
-        // ════════════════════════════════════════════════════════════════════════════
-        //  ĐỌC SLOPE ARROW TỪ SÀN MẪU
-        // ════════════════════════════════════════════════════════════════════════════
-
-        private SlopeArrowData ExtractSlopeArrowData(Document doc, Floor floor)
-        {
-            // Slope arrow nằm trong Sketch của floor, là ModelCurve có category = Lines
-            // và có parameter "Slope Arrow" hoặc thuộc sketch sub-element
-            ModelCurve arrowCurve = FindSlopeArrow(doc, floor);
-            if (arrowCurve == null) return null;
-
-            BoundingBoxXYZ bbox = floor.get_BoundingBox(null);
-
-            // Lấy geometry của đường mũi tên
-            Line arrowLine = arrowCurve.GeometryCurve as Line;
-            if (arrowLine == null) return null;
-
-            XYZ tail = arrowLine.GetEndPoint(0);
-            XYZ head = arrowLine.GetEndPoint(1);
-
-            // Tính tọa độ tương đối so với bbox
-            XYZ tailRel = ToRelative(tail, bbox);
-            XYZ headRel = ToRelative(head, bbox);
-
-            // Đọc các parameter của slope arrow
-            Parameter pSpecify = arrowCurve.LookupParameter("Specify");
-            Parameter pTailOffset = arrowCurve.LookupParameter("Height Offset at Tail");
-            Parameter pHeadOffset = arrowCurve.LookupParameter("Height Offset at Head");
-            Parameter pSlope = arrowCurve.LookupParameter("Slope");
-
-            return new SlopeArrowData
+            IList<Reference> tgtRefs;
+            try
             {
-                TailPointRelative = tailRel,
-                HeadPointRelative = headRel,
-                TailHeightOffset = pTailOffset?.AsDouble() ?? 0.0,
-                HeadHeightOffset = pHeadOffset?.AsDouble() ?? 0.0,
-                SpecifyValue = pSpecify?.AsInteger() ?? 0,
-                SlopeValue = pSlope?.AsDouble() ?? 0.0,
-                SourceArrowId = arrowCurve.Id,
-                SourceBBox = bbox
-            };
-        }
-
-        // ════════════════════════════════════════════════════════════════════════════
-        //  ÁP DỤNG SLOPE ARROW LÊN SÀN ĐÍCH
-        // ════════════════════════════════════════════════════════════════════════════
-
-        private bool ApplySlopeArrowData(Document doc, Floor targetFloor, SlopeArrowData src)
-        {
-            ModelCurve targetArrow = FindSlopeArrow(doc, targetFloor);
-            if (targetArrow == null) return false;
-
-            BoundingBoxXYZ targetBBox = targetFloor.get_BoundingBox(null);
-
-            // Tính lại tọa độ tuyệt đối của tail/head trên sàn đích
-            // (dựa vào tọa độ tương đối từ sàn mẫu + bbox sàn đích)
-            XYZ newTail = FromRelative(src.TailPointRelative, targetBBox);
-            XYZ newHead = FromRelative(src.HeadPointRelative, targetBBox);
-
-            // Cập nhật geometry của slope arrow (dịch chuyển đường line)
-            Line existingLine = targetArrow.GeometryCurve as Line;
-            if (existingLine != null)
-            {
-                // Giữ nguyên Y (vì các sàn kế nhau theo Y), chỉ cập nhật X theo mẫu
-                XYZ existTail = existingLine.GetEndPoint(0);
-                XYZ existHead = existingLine.GetEndPoint(1);
-
-                // Chỉ đồng bộ tọa độ X (hướng dốc), giữ nguyên Y và Z hiện tại của sàn đích
-                XYZ updatedTail = new XYZ(newTail.X, existTail.Y, existTail.Z);
-                XYZ updatedHead = new XYZ(newHead.X, existHead.Y, existHead.Z);
-
-                Line newLine = Line.CreateBound(updatedTail, updatedHead);
-                targetArrow.SetGeometryCurve(newLine, false);
+                tgtRefs = uiDoc.Selection.PickObjects(ObjectType.Element,
+                    new FloorSelectionFilter(), "Chọn SÀN ĐÍCH → Finish");
             }
+            catch (Autodesk.Revit.Exceptions.OperationCanceledException) { return Result.Cancelled; }
 
-            // ── Cập nhật parameters ──────────────────────────────────────────────
-            SetParameterIfExists(targetArrow, "Specify", src.SpecifyValue);
-            SetParameterIfExists(targetArrow, "Height Offset at Tail", src.TailHeightOffset);
+            if (tgtRefs == null || tgtRefs.Count == 0)
+            { TaskDialog.Show("Thông báo", "Không có sàn đích nào được chọn."); return Result.Cancelled; }
 
-            if (src.SpecifyValue == 1) // Specify = Height at Head
+            // ── Bước 3: Xử lý từng sàn đích ──────────────────────────────────
+            int edited = 0, recreated = 0, failed = 0;
+            var errs = new List<string>();
+
+            foreach (var r in tgtRefs)
             {
-                SetParameterIfExists(targetArrow, "Height Offset at Head", src.HeadHeightOffset);
-            }
-            else // Specify = Slope
-            {
-                SetParameterIfExists(targetArrow, "Slope", src.SlopeValue);
-            }
+                Floor tgt = doc.GetElement(r) as Floor;
+                if (tgt == null || tgt.Id == srcFloor.Id) continue;
 
-            return true;
-        }
+                // Kiểm tra sàn đích đã có slope arrow chưa (dùng TTT)
+                bool hasArrow = HasSlopeArrow(doc, tgt);
 
-        // ════════════════════════════════════════════════════════════════════════════
-        //  TÌM SLOPE ARROW TRONG SKETCH CỦA FLOOR
-        // ════════════════════════════════════════════════════════════════════════════
+                // Debug từng sàn
+                TaskDialog.Show($"DEBUG — Floor {tgt.Id.IntegerValue}",
+                    $"FloorType: {doc.GetElement(tgt.GetTypeId())?.Name ?? "null"}\n" +
+                    $"Level: {(doc.GetElement(tgt.LevelId) as Level)?.Name ?? "null"}\n" +
+                    $"HasSlopeArrow: {hasArrow}\n" +
+                    $"Action: {(hasArrow ? "Edit trực tiếp" : "Xóa & Recreate")}");
 
-        /// <summary>
-        /// Tìm ModelCurve là slope arrow trong sketch của Floor.
-        /// Slope arrow trong Revit là ModelCurve thuộc sketch, có sub-category
-        /// "Slope Arrow" hoặc có parameter "Slope" / "Height Offset at Tail".
-        /// </summary>
-        private ModelCurve FindSlopeArrow(Document doc, Floor floor)
-        {
-            // Lấy tất cả sub-element của floor (bao gồm sketch elements)
-            IList<Subelement> subElements = floor.GetSubelements();
-
-            // Thử qua sub-elements trước
-            if (subElements != null)
-            {
-                foreach (Subelement sub in subElements)
+                try
                 {
-                    Element el = sub.Element;
-                    if (el is ModelCurve mc && IsSlopeArrow(mc))
-                        return mc;
+                    if (hasArrow)
+                    {
+                        // ── CÓ arrow: edit trực tiếp trong Transaction ────────
+                        using (var tx = new Transaction(doc, $"Edit Slope Arrow Floor {tgt.Id}"))
+                        {
+                            tx.Start();
+                            EditExistingArrow(doc, tgt, snap);
+                            tx.Commit();
+                        }
+                        edited++;
+                    }
+                    else
+                    {
+                        // ── CHƯA có arrow: xóa & recreate với Floor.Create() ──
+                        using (var tx = new Transaction(doc, $"Recreate Floor With Slope {tgt.Id}"))
+                        {
+                            tx.Start();
+                            tgt = RecreateFloorWithSlope(doc, tgt, snap);
+                            tx.Commit();
+                        }
+
+                        // Set thêm Height Offset / Level params sau recreate
+                        // (Floor.Create chỉ nhận slope dạng rise/run,
+                        //  Height Offset cần set riêng sau đó)
+                        using (var tx2 = new Transaction(doc, $"Set Slope Params Floor {tgt.Id}"))
+                        {
+                            tx2.Start();
+                            ApplyPostParams(doc, tgt, snap);
+                            tx2.Commit();
+                        }
+                        recreated++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    failed++;
+                    string debugInfo = $"Floor {tgt?.Id?.IntegerValue}\n" +
+                        $"HasArrow: {hasArrow}\n" +
+                        $"[{ex.GetType().Name}] {ex.Message}\n" +
+                        $"@ {(ex.StackTrace ?? "").Split('\n').FirstOrDefault()?.Trim()}";
+                    errs.Add(debugInfo);
                 }
             }
 
-            // Fallback: filter toàn bộ document tìm ModelCurve gần sàn này
-            // (một số version Revit không trả sub-elements đầy đủ)
-            BoundingBoxXYZ bbox = floor.get_BoundingBox(null);
-            if (bbox == null) return null;
+            // ── Kết quả ───────────────────────────────────────────────────────
+            string resultMsg =
+                $"✅ Edit trực tiếp:  {edited} sàn\n" +
+                $"🔄 Tạo mới (recreate): {recreated} sàn";
+            if (failed > 0)
+                resultMsg += $"\n⚠ Lỗi: {failed} sàn\n" + string.Join("\n", errs);
 
-            BoundingBoxIntersectsFilter bboxFilter = new BoundingBoxIntersectsFilter(
-                new Outline(bbox.Min - new XYZ(0.1, 0.1, 1.0),
-                            bbox.Max + new XYZ(0.1, 0.1, 1.0)));
-
-            var candidates = new FilteredElementCollector(doc)
-                .OfClass(typeof(CurveElement))
-                .WherePasses(bboxFilter)
-                .OfType<ModelCurve>()
-                .Where(IsSlopeArrow)
-                .ToList();
-
-            // Nếu có nhiều, lấy cái nằm trong vùng bounding box của sàn
-            return candidates.FirstOrDefault(mc =>
-            {
-                Line l = mc.GeometryCurve as Line;
-                if (l == null) return false;
-                XYZ mid = l.Evaluate(0.5, true);
-                return IsPointInBBox(mid, bbox);
-            });
+            TaskDialog.Show("Sync Floor Slope — Hoàn tất", resultMsg);
+            return Result.Succeeded;
         }
 
-        /// <summary>
-        /// Kiểm tra ModelCurve có phải slope arrow không
-        /// dựa theo sub-category hoặc parameter đặc trưng.
-        /// </summary>
+        // ═══════════════════════════════════════════════════════════════════════
+        //  EDIT ARROW ĐÃ CÓ — chỉ update geometry + params
+        //  Revit cho phép edit ModelCurve của slope arrow trực tiếp
+        //  ngoài SketchEditScope khi đã biết ElementId (qua TTT)
+        // ═══════════════════════════════════════════════════════════════════════
+        private void EditExistingArrow(Document doc, Floor floor, SlopeArrowSnapshot snap)
+        {
+            ModelCurve arrow = FindSlopeArrowTTT(doc, floor);
+            if (arrow == null)
+                throw new InvalidOperationException("Không tìm thấy slope arrow để edit.");
+
+            // Giữ Z của sàn đích
+            Line curLine = arrow.GeometryCurve as Line;
+            double z = curLine?.GetEndPoint(0).Z ?? 0;
+
+            XYZ newTail = new XYZ(snap.TailPoint.X, snap.TailPoint.Y, z);
+            XYZ newHead = new XYZ(snap.HeadPoint.X, snap.HeadPoint.Y, z);
+
+            // Update geometry đường mũi tên
+            arrow.SetGeometryCurve(Line.CreateBound(newTail, newHead), false);
+
+            // Update tất cả parameters
+            SetArrowParams(doc, arrow, snap);
+        }
+
+        // ═══════════════════════════════════════════════════════════════════════
+        //  RECREATE FLOOR — xóa sàn cũ, tạo lại với slope arrow
+        //  Dùng Floor.Create(doc, profile, typeId, levelId, isStruct, slopeArrow, slope)
+        //  API chính thức từ Revit 2022+
+        // ═══════════════════════════════════════════════════════════════════════
+        private Floor RecreateFloorWithSlope(Document doc, Floor oldFloor, SlopeArrowSnapshot snap)
+        {
+            // Đọc thông tin floor cũ
+            IList<CurveLoop> profile = GetFloorProfile(doc, oldFloor);
+            ElementId typeId = oldFloor.GetTypeId();
+            ElementId levelId = oldFloor.LevelId;
+            bool isStructural = oldFloor.get_Parameter(BuiltInParameter.FLOOR_PARAM_IS_STRUCTURAL)
+                                     ?.AsInteger() == 1;
+
+            // Backup params cần giữ lại
+            var backup = BackupParams(oldFloor);
+
+            // slopeArrow phải là đường nằm ngang (Z = 0)
+            // Hướng tail → head xác định chiều dốc
+            Line slopeArrowLine = Line.CreateBound(
+                new XYZ(snap.TailPoint.X, snap.TailPoint.Y, 0),
+                new XYZ(snap.HeadPoint.X, snap.HeadPoint.Y, 0));
+
+            // slope = rise/run (dương = dốc từ tail lên head)
+            double slope = snap.SlopeValue;
+
+            // Xóa sàn cũ
+            doc.Delete(oldFloor.Id);
+
+            // Tạo sàn mới với slope arrow
+            Floor newFloor = Floor.Create(doc, profile, typeId, levelId,
+                                          isStructural, slopeArrowLine, slope);
+
+            // Restore params
+            RestoreParams(newFloor, backup);
+
+            return newFloor;
+        }
+
+        // ═══════════════════════════════════════════════════════════════════════
+        //  SET PARAMS SAU KHI RECREATE
+        //  Floor.Create chỉ nhận slope (rise/run).
+        //  Height Offset at Tail/Head và Level at Tail/Head cần set riêng
+        //  lên ModelCurve slope arrow của floor mới (tìm bằng TTT).
+        // ═══════════════════════════════════════════════════════════════════════
+        private void ApplyPostParams(Document doc, Floor newFloor, SlopeArrowSnapshot snap)
+        {
+            ModelCurve arrow = FindSlopeArrowTTT(doc, newFloor);
+            if (arrow == null) return;
+            SetArrowParams(doc, arrow, snap);
+        }
+
+        private void SetArrowParams(Document doc, ModelCurve arrow, SlopeArrowSnapshot snap)
+        {
+            SetParam(arrow, "Specify", snap.SpecifyValue);
+            SetParam(arrow, "Height Offset at Tail", snap.TailHeightOffset);
+
+            var tailLvl = RemapLevel(doc, snap.TailLevelId, snap.TailLevelName);
+            if (tailLvl != null) SetParam(arrow, "Level at Tail", tailLvl);
+
+            if (snap.SpecifyValue == 0) // Slope
+            {
+                SetParam(arrow, "Slope", snap.SlopeValue);
+            }
+            else // Height at Head
+            {
+                SetParam(arrow, "Height Offset at Head", snap.HeadHeightOffset);
+                var headLvl = RemapLevel(doc, snap.HeadLevelId, snap.HeadLevelName);
+                if (headLvl != null) SetParam(arrow, "Level at Head", headLvl);
+            }
+        }
+
+        // ═══════════════════════════════════════════════════════════════════════
+        //  TTT — Temporary Transaction Trick
+        //  doc.Delete(floor.Id) → trả về list element bị xóa kèm
+        //  → tìm slope arrow trong đó → RollBack (không xóa thật)
+        // ═══════════════════════════════════════════════════════════════════════
+        private SlopeArrowSnapshot ReadSnapshotTTT(Document doc, Floor floor)
+        {
+            ModelCurve arrow = FindSlopeArrowTTT(doc, floor);
+            if (arrow == null) return null;
+
+            Line line = arrow.GeometryCurve as Line;
+            var snap = new SlopeArrowSnapshot
+            {
+                TailPoint = line?.GetEndPoint(0) ?? XYZ.Zero,
+                HeadPoint = line?.GetEndPoint(1) ?? XYZ.Zero,
+                SpecifyValue = arrow.LookupParameter("Specify")?.AsInteger() ?? 1,
+                TailHeightOffset = arrow.LookupParameter("Height Offset at Tail")?.AsDouble() ?? 0,
+                HeadHeightOffset = arrow.LookupParameter("Height Offset at Head")?.AsDouble() ?? 0,
+                SlopeValue = arrow.LookupParameter("Slope")?.AsDouble() ?? 0,
+            };
+
+            var pTail = arrow.LookupParameter("Level at Tail");
+            if (pTail?.AsElementId() is ElementId tid && tid != ElementId.InvalidElementId)
+            { snap.TailLevelId = tid; snap.TailLevelName = (doc.GetElement(tid) as Level)?.Name; }
+
+            var pHead = arrow.LookupParameter("Level at Head");
+            if (pHead?.AsElementId() is ElementId hid && hid != ElementId.InvalidElementId)
+            { snap.HeadLevelId = hid; snap.HeadLevelName = (doc.GetElement(hid) as Level)?.Name; }
+
+            return snap;
+        }
+
+        private ModelCurve FindSlopeArrowTTT(Document doc, Floor floor)
+        {
+            ModelCurve result = null;
+            using (var tx = new Transaction(doc, "TTT"))
+            {
+                tx.Start();
+                foreach (var id in doc.Delete(floor.Id))
+                {
+                    if (doc.GetElement(id) is ModelCurve mc && IsSlopeArrow(mc))
+                    { result = mc; break; }
+                }
+                tx.RollBack();
+            }
+            return result;
+        }
+
+        private bool HasSlopeArrow(Document doc, Floor floor) =>
+            FindSlopeArrowTTT(doc, floor) != null;
+
         private bool IsSlopeArrow(ModelCurve mc)
         {
             if (mc == null) return false;
-
-            // Cách 1: kiểm tra sub-category name
-            Category cat = mc.Category;
-            if (cat != null)
-            {
-                string catName = cat.Name.ToLower();
-                if (catName.Contains("slope") || catName.Contains("arrow"))
-                    return true;
-            }
-
-            // Cách 2: kiểm tra sự tồn tại của parameter đặc trưng
-            if (mc.LookupParameter("Height Offset at Tail") != null)
-                return true;
-            if (mc.LookupParameter("Slope") != null &&
-                mc.LookupParameter("Specify") != null)
-                return true;
-
+            string cat = mc.Category?.Name?.ToLower() ?? "";
+            if (cat.Contains("slope") || cat.Contains("arrow")) return true;
+            if (mc.LookupParameter("Height Offset at Tail") != null) return true;
+            if (mc.LookupParameter("Slope") != null && mc.LookupParameter("Specify") != null) return true;
             return false;
         }
 
-        // ════════════════════════════════════════════════════════════════════════════
-        //  HELPER: TỌA ĐỘ TƯƠNG ĐỐI
-        // ════════════════════════════════════════════════════════════════════════════
-
-        /// <summary>
-        /// Chuyển điểm tuyệt đối → tương đối (0..1) trong bounding box.
-        /// </summary>
-        private XYZ ToRelative(XYZ point, BoundingBoxXYZ bbox)
+        // ═══════════════════════════════════════════════════════════════════════
+        //  LẤY PROFILE (CurveLoop) CỦA FLOOR
+        // ═══════════════════════════════════════════════════════════════════════
+        private IList<CurveLoop> GetFloorProfile(Document doc, Floor floor)
         {
-            double dx = bbox.Max.X - bbox.Min.X;
-            double dy = bbox.Max.Y - bbox.Min.Y;
-            double dz = bbox.Max.Z - bbox.Min.Z;
+            // Cách 1: từ Sketch (chính xác nhất)
+            Sketch sketch = GetFloorSketch(doc, floor);
+            if (sketch != null)
+            {
+                var loops = new List<CurveLoop>();
+                foreach (CurveArray ca in sketch.Profile)
+                {
+                    var loop = new CurveLoop();
+                    foreach (Curve c in ca) loop.Append(c);
+                    if (loop.Count() > 0) loops.Add(loop);
+                }
+                if (loops.Count > 0) return loops;
+            }
 
-            return new XYZ(
-                dx > 1e-6 ? (point.X - bbox.Min.X) / dx : 0.5,
-                dy > 1e-6 ? (point.Y - bbox.Min.Y) / dy : 0.5,
-                dz > 1e-6 ? (point.Z - bbox.Min.Z) / dz : 0.0
-            );
+            // Cách 2: từ top face geometry (fallback)
+            var geomOpts = new Options { ComputeReferences = false, DetailLevel = ViewDetailLevel.Fine };
+            foreach (GeometryObject obj in floor.get_Geometry(geomOpts))
+            {
+                if (obj is Solid solid)
+                {
+                    foreach (Face face in solid.Faces)
+                    {
+                        if (face.ComputeNormal(new UV(0.5, 0.5)).Z > 0.9)
+                        {
+                            var loops = face.GetEdgesAsCurveLoops().ToList();
+                            if (loops.Count > 0) return loops;
+                        }
+                    }
+                }
+            }
+            throw new InvalidOperationException("Không lấy được profile của sàn.");
         }
 
-        /// <summary>
-        /// Chuyển tọa độ tương đối → tuyệt đối trong bounding box đích.
-        /// </summary>
-        private XYZ FromRelative(XYZ rel, BoundingBoxXYZ bbox)
+        private Sketch GetFloorSketch(Document doc, Floor floor)
         {
-            return new XYZ(
-                bbox.Min.X + rel.X * (bbox.Max.X - bbox.Min.X),
-                bbox.Min.Y + rel.Y * (bbox.Max.Y - bbox.Min.Y),
-                bbox.Min.Z + rel.Z * (bbox.Max.Z - bbox.Min.Z)
-            );
+            try
+            {
+                var depIds = floor.GetDependentElements(new ElementClassFilter(typeof(Sketch)));
+                if (depIds?.Count > 0) return doc.GetElement(depIds[0]) as Sketch;
+            }
+            catch { }
+            try
+            {
+                var prop = typeof(Floor).GetProperty("SketchId",
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+                    ?? typeof(Floor).BaseType?.GetProperty("SketchId",
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+                if (prop != null)
+                {
+                    var skId = prop.GetValue(floor) as ElementId;
+                    if (skId != null && skId != ElementId.InvalidElementId)
+                        return doc.GetElement(skId) as Sketch;
+                }
+            }
+            catch { }
+            return null;
         }
 
-        private bool IsPointInBBox(XYZ pt, BoundingBoxXYZ bbox)
+        // ═══════════════════════════════════════════════════════════════════════
+        //  BACKUP / RESTORE PARAMS
+        // ═══════════════════════════════════════════════════════════════════════
+        private static readonly BuiltInParameter[] BackupBIPs =
         {
-            return pt.X >= bbox.Min.X - 0.5 && pt.X <= bbox.Max.X + 0.5 &&
-                   pt.Y >= bbox.Min.Y - 0.5 && pt.Y <= bbox.Max.Y + 0.5;
+            BuiltInParameter.ALL_MODEL_MARK,
+            BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS,
+        };
+
+        private Dictionary<BuiltInParameter, object> BackupParams(Element el)
+        {
+            var dict = new Dictionary<BuiltInParameter, object>();
+            foreach (var bip in BackupBIPs)
+            {
+                var p = el.get_Parameter(bip);
+                if (p == null || p.IsReadOnly) continue;
+                switch (p.StorageType)
+                {
+                    case StorageType.Double: dict[bip] = p.AsDouble(); break;
+                    case StorageType.Integer: dict[bip] = p.AsInteger(); break;
+                    case StorageType.String: dict[bip] = p.AsString(); break;
+                    case StorageType.ElementId: dict[bip] = p.AsElementId(); break;
+                }
+            }
+            return dict;
         }
 
-        // ════════════════════════════════════════════════════════════════════════════
-        //  HELPER: SET PARAMETER AN TOÀN
-        // ════════════════════════════════════════════════════════════════════════════
-
-        private void SetParameterIfExists(Element el, string paramName, double value)
+        private void RestoreParams(Element el, Dictionary<BuiltInParameter, object> dict)
         {
-            Parameter p = el.LookupParameter(paramName);
-            if (p != null && !p.IsReadOnly)
-                p.Set(value);
+            foreach (var kv in dict)
+            {
+                var p = el.get_Parameter(kv.Key);
+                if (p == null || p.IsReadOnly) continue;
+                switch (kv.Value)
+                {
+                    case double d: p.Set(d); break;
+                    case int i: p.Set(i); break;
+                    case string s: p.Set(s); break;
+                    case ElementId id: p.Set(id); break;
+                }
+            }
         }
 
-        private void SetParameterIfExists(Element el, string paramName, int value)
+        // ═══════════════════════════════════════════════════════════════════════
+        //  HELPERS
+        // ═══════════════════════════════════════════════════════════════════════
+        private static void SetParam(Element el, string name, double value)
+        { var p = el.LookupParameter(name); if (p != null && !p.IsReadOnly) p.Set(value); }
+
+        private static void SetParam(Element el, string name, int value)
+        { var p = el.LookupParameter(name); if (p != null && !p.IsReadOnly) p.Set(value); }
+
+        private static void SetParam(Element el, string name, ElementId value)
         {
-            Parameter p = el.LookupParameter(paramName);
-            if (p != null && !p.IsReadOnly)
-                p.Set(value);
+            if (value == null || value == ElementId.InvalidElementId) return;
+            var p = el.LookupParameter(name); if (p != null && !p.IsReadOnly) p.Set(value);
+        }
+
+        private static ElementId RemapLevel(Document doc, ElementId id, string name)
+        {
+            if (id != null && id != ElementId.InvalidElementId && doc.GetElement(id) is Level) return id;
+            if (!string.IsNullOrEmpty(name))
+                return new FilteredElementCollector(doc).OfClass(typeof(Level))
+                    .Cast<Level>().FirstOrDefault(l => l.Name == name)?.Id;
+            return null;
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════════
+    //  FAILURE HANDLER
+    // ═══════════════════════════════════════════════════════════════════════════
+    internal class NoAbortFailureHandler : IFailuresPreprocessor
+    {
+        public FailureProcessingResult PreprocessFailures(FailuresAccessor a)
+        {
+            foreach (var f in a.GetFailureMessages())
+                if (f.GetSeverity() == FailureSeverity.Warning)
+                    a.DeleteWarning(f);
+            return FailureProcessingResult.Continue;
         }
     }
 }
