@@ -1,5 +1,4 @@
 using Autodesk.Revit.UI;
-using StirrupDim;
 using System.Collections.Generic;
 using System.Reflection;
 using ALADIN;
