@@ -1,6 +1,6 @@
-using ALADIN;
 using Autodesk.Revit.UI;
 using StirrupDim;
+using System.Collections.Generic;
 using System.Reflection;
 
 namespace ALADIN
@@ -18,54 +18,22 @@ namespace ALADIN
             }
             catch
             {
-                // The tab already exists in this Revit session.
+                // Tab already exists.
             }
 
             RibbonPanel panel = GetOrCreatePanel(application);
-            string assemblyPath = Assembly.GetExecutingAssembly().Location;
-            AddPushButton(
-                panel,
-                assemblyPath,
-                "ALADIN.CenterWallLine",
-                "Wall Centerline",
-                typeof(CenterWallLineCommand).FullName,
-                "Select walls and draw detail lines on the wall centerline in the active view.");
 
-            AddPushButton(
-                panel,
-                assemblyPath,
-                "ALADIN.CountRebarRow",
-                "Count Rebar Row",
-                typeof(CountRebarRowCommand).FullName,
-                "Count similar rebars in the same horizontal row and write the result into the instance parameter 'count'.");
-            AddPushButton(
-                panel,
-                assemblyPath,
-                "ALADIN.CheckWallDimension",
-                "Check Wall Dimension",
-                typeof(CheckBadDimensions).FullName,
-                "Check Wall Dimension Reference");
-            AddPushButton(
-             panel,
-             assemblyPath,
-             "ALADIN.DimStirrup",
-             "Dim Stirrup",
-             typeof(StirrupDimCommand).FullName,
-             "Dim Stirrup in View.");
-            AddPushButton(
-          panel,
-          assemblyPath,
-          "ALADIN.EditSlopeFloor",
-          "EditSlopeFloor",
-          typeof(SyncFloorSlopeCommand).FullName,
-          "EditSlopeFloor.");
-            //AddPushButton(
-            //    panel,
-            //    assemblyPath,
-            //    "ALADIN.DragDimensionLeader",
-            //    "Align Dim Leader",
-            //    typeof(DragDimensionLeaderCommand).FullName,
-            //    "Select dimensions, then click a target point to align the dimension leader and text presentation toward that location.");
+            string assemblyPath =
+                Assembly.GetExecutingAssembly().Location;
+
+            foreach (RibbonButtonInfo buttonInfo in GetButtons())
+            {
+                RibbonHelper.AddPushButton(
+                    panel,
+                    assemblyPath,
+                    buttonInfo);
+            }
+
             return Result.Succeeded;
         }
 
@@ -74,7 +42,8 @@ namespace ALADIN
             return Result.Succeeded;
         }
 
-        private static RibbonPanel GetOrCreatePanel(UIControlledApplication application)
+        private static RibbonPanel GetOrCreatePanel(
+            UIControlledApplication application)
         {
             foreach (RibbonPanel panel in application.GetRibbonPanels(TabName))
             {
@@ -84,22 +53,47 @@ namespace ALADIN
                 }
             }
 
-            return application.CreateRibbonPanel(TabName, PanelName);
+            return application.CreateRibbonPanel(
+                TabName,
+                PanelName);
         }
 
-        private static void AddPushButton(
-            RibbonPanel panel,
-            string assemblyPath,
-            string name,
-            string text,
-            string className,
-            string toolTip)
+        private static List<RibbonButtonInfo> GetButtons()
         {
-            PushButtonData buttonData = new PushButtonData(name, text, assemblyPath, className);
-            PushButton button = (PushButton)panel.AddItem(buttonData);
-            button.ToolTip = toolTip;
-            button.LargeImage = RibbonIconLoader.LoadPng("icon32.png");
-            button.Image = RibbonIconLoader.LoadPng("icon16.png");
+            return new List<RibbonButtonInfo>
+            {
+                new RibbonButtonInfo(
+                    name: "ALADIN.CountRebarRow",
+                    text: "Count Rebar Row",
+                    commandClass: typeof(CountRebarRowCommand).FullName,
+                    toolTip: "Count similar rebars in the same row.",
+                    smallIcon: RibbonIcons.CountRebar16,
+                    largeIcon: RibbonIcons.CountRebar32),
+
+                new RibbonButtonInfo(
+                    name: "ALADIN.DimStirrup",
+                    text: "Dim Stirrup",
+                    commandClass: typeof(StirrupDimCommand).FullName,
+                    toolTip: "Create dimensions for stirrups.",
+                    smallIcon: RibbonIcons.DimStirrup16,
+                    largeIcon: RibbonIcons.DimStirrup32),
+
+                new RibbonButtonInfo(
+                    name: "ALADIN.EditSlopeFloor",
+                    text: "Edit Slope Floor",
+                    commandClass: typeof(SyncFloorSlopeCommand).FullName,
+                    toolTip: "Edit floor slope arrow.",
+                    smallIcon: RibbonIcons.EditSlope16,
+                    largeIcon: RibbonIcons.EditSlope32),
+
+                new RibbonButtonInfo(
+                    name: "ALADIN.SelectGroupOfElement",
+                    text: "Select Group",
+                    commandClass: typeof(SelectElementGroup).FullName,
+                    toolTip: "Select all elements in the same group.",
+                    smallIcon: RibbonIcons.SelectGroup16,
+                    largeIcon: RibbonIcons.SelectGroup32)
+            };
         }
     }
 }
