@@ -4,6 +4,7 @@ using Autodesk.Revit.UI;
 using Autodesk.Revit.UI.Selection;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace ALADIN
 {
@@ -18,19 +19,46 @@ namespace ALADIN
 
             try
             {
-                // Bước 1: Yêu cầu user pick 1 element
-                Reference pickedRef = uiDoc.Selection.PickObject(
-                    ObjectType.Element,
-                    "Chọn một đối tượng để tìm Group chứa nó");
+                Element pickedElement = null;
 
-                Element pickedElement = doc.GetElement(pickedRef);
+                // Kiểm tra xem user đã chọn element nào chưa
+                ICollection<ElementId> currentSelection = uiDoc.Selection.GetElementIds();
+
+                if (currentSelection.Count != 0)
+                {
+                    List<ElementId> groupIds = new List<ElementId>();
+
+                    foreach (ElementId id in currentSelection)
+                    {
+                        Element el = doc.GetElement(id);
+                        if (el.GroupId != ElementId.InvalidElementId)
+                            groupIds.Add(el.GroupId);
+                    }
+
+                    // Loại trùng
+                    groupIds = groupIds.Distinct().ToList();
+
+                    // Select tất cả group
+                    uiDoc.Selection.SetElementIds(groupIds);
+                    return Result.Succeeded;
+                }
+                else
+                {
+                    // Chưa chọn gì  => yêu cầu pick
+                    Reference pickedRef = uiDoc.Selection.PickObject(
+                        ObjectType.Element,
+                        "Chọn một đối tượng để tìm Group chứa nó");
+
+                    pickedElement = doc.GetElement(pickedRef);
+                }
+
                 if (pickedElement == null)
                 {
                     message = "Không tìm thấy đối tượng.";
                     return Result.Failed;
                 }
 
-                // Bước 2: Kiểm tra xem element có thuộc Group không
+                // Kiểm tra element có thuộc Group không
                 ElementId groupId = pickedElement.GroupId;
 
                 if (groupId == ElementId.InvalidElementId)
@@ -40,7 +68,7 @@ namespace ALADIN
                     return Result.Succeeded;
                 }
 
-                // Bước 3: Lấy Group element
+                // Lấy Group element
                 Group group = doc.GetElement(groupId) as Group;
                 if (group == null)
                 {
@@ -48,22 +76,14 @@ namespace ALADIN
                     return Result.Failed;
                 }
 
-                // Bước 4: Select Group trong UI
+                // Select Group và zoom vào
                 uiDoc.Selection.SetElementIds(new List<ElementId> { group.Id });
-
-                //// Bước 5: Zoom vào Group
                 //uiDoc.ShowElements(group.Id);
-
-                //TaskDialog.Show("Đã tìm thấy Group",
-                //    $"Đối tượng:  {pickedElement.Name} (Id: {pickedElement.Id})\n" +
-                //    $"Group:       {group.Name} (Id: {group.Id})\n" +
-                //    $"Loại Group:  {group.GroupType?.Name ?? "N/A"}");
 
                 return Result.Succeeded;
             }
             catch (Autodesk.Revit.Exceptions.OperationCanceledException)
             {
-                // User nhấn Esc, thoát bình thường
                 return Result.Cancelled;
             }
             catch (Exception ex)
