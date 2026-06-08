@@ -92,7 +92,14 @@ namespace ALADIN
                     commandClass: typeof(SelectElementGroup).FullName,
                     toolTip: "Select all elements in the same group.",
                     smallIcon: RibbonIcons.SelectGroup16,
-                    largeIcon: RibbonIcons.SelectGroup32)
+                    largeIcon: RibbonIcons.SelectGroup32),
+                  //new RibbonButtonInfo(
+                  //  name: "ALADIN.FilterSelection",
+                  //  text: "Select By Filter",
+                  //  commandClass: typeof(PickByFilter).FullName,
+                  //  toolTip: "Allow Select Elements in Filter.",
+                  //  smallIcon: RibbonIcons.SelectGroup16,
+                  //  largeIcon: RibbonIcons.SelectGroup32)
             };
         }
     }
