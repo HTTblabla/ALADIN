@@ -92,6 +92,13 @@ namespace ALADIN
                     commandClass: typeof(SelectElementGroup).FullName,
                     toolTip: "Select all elements in the same group.",
                     smallIcon: RibbonIcons.SelectGroup16,
+                    largeIcon: RibbonIcons.SelectGroup32),
+                     new RibbonButtonInfo(
+                    name: "ALADIN.SelectIntersectingBeams",
+                    text: "Select Intersecting Beams",
+                    commandClass: typeof(SelectIntersectingBeams).FullName,
+                    toolTip: "Select all Intersecting Beams",
+                    smallIcon: RibbonIcons.SelectGroup16,
                     largeIcon: RibbonIcons.SelectGroup32)
             };
         }
