@@ -93,13 +93,20 @@ namespace ALADIN
                     toolTip: "Select all elements in the same group.",
                     smallIcon: RibbonIcons.SelectGroup16,
                     largeIcon: RibbonIcons.SelectGroup32),
-                  //new RibbonButtonInfo(
-                  //  name: "ALADIN.FilterSelection",
-                  //  text: "Select By Filter",
-                  //  commandClass: typeof(PickByFilter).FullName,
-                  //  toolTip: "Allow Select Elements in Filter.",
-                  //  smallIcon: RibbonIcons.SelectGroup16,
-                  //  largeIcon: RibbonIcons.SelectGroup32)
+                     new RibbonButtonInfo(
+                    name: "ALADIN.SelectIntersectingBeams",
+                    text: "Select Intersecting Beams",
+                    commandClass: typeof(SelectIntersectingBeams).FullName,
+                    toolTip: "Select all Intersecting Beams",
+                    smallIcon: RibbonIcons.SelectGroup16,
+                    largeIcon: RibbonIcons.SelectGroup32),
+                       new RibbonButtonInfo(
+                    name: "ALADIN.CheckPartition",
+                    text: "Check Partition",
+                    commandClass: typeof(CheckRebarPartition).FullName,
+                    toolTip: "Check Partition",
+                    smallIcon: RibbonIcons.SelectGroup16,
+                    largeIcon: RibbonIcons.SelectGroup32)
             };
         }
     }
