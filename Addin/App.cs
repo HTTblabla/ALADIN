@@ -106,7 +106,22 @@ namespace ALADIN
                     commandClass: typeof(CheckRebarPartition).FullName,
                     toolTip: "Check Partition",
                     smallIcon: RibbonIcons.SelectGroup16,
+                    largeIcon: RibbonIcons.SelectGroup32),
+                             new RibbonButtonInfo(
+                    name: "ALADIN.CheckPartition",
+                    text: "Check Partition",
+                    commandClass: typeof(CheckRebarPartition).FullName,
+                    toolTip: "Check Partition",
+                    smallIcon: RibbonIcons.SelectGroup16,
+                    largeIcon: RibbonIcons.SelectGroup32),
+                             new RibbonButtonInfo(
+                    name: "ALADIN.CutRebar",
+                    text: "CutRebar",
+                    commandClass: typeof(RebarCutterCommand).FullName,
+                    toolTip: "CutRebar",
+                    smallIcon: RibbonIcons.SelectGroup16,
                     largeIcon: RibbonIcons.SelectGroup32)
+
             };
         }
     }
