@@ -158,11 +158,6 @@ namespace ALADIN
             return $"({Math.Round(pt.X * 304.8, 0)}, {Math.Round(pt.Y * 304.8, 0)}, {Math.Round(pt.Z * 304.8, 0)})";
         }
 
-        // ----------------------------------------------------------------
-        // Collection — By View (NEW)
-        // Lấy tất cả Rebar visible trong active view (không hidden, không filtered out)
-        // ----------------------------------------------------------------
-
         private static List<Rebar> CollectRebarsByView(Document document)
         {
             Autodesk.Revit.DB.View activeView = document.ActiveView;
@@ -172,10 +167,6 @@ namespace ALADIN
                 .Cast<Rebar>()
                 .ToList();
         }
-
-        // ----------------------------------------------------------------
-        // Diameter helpers
-        // ----------------------------------------------------------------
 
         private static List<DiameterEntry> GetAvailableDiameters(Document document, IEnumerable<Rebar> rebars)
         {
@@ -214,10 +205,6 @@ namespace ALADIN
             return barType.Name;
         }
 
-        // ----------------------------------------------------------------
-        // Collection — By Selection (unchanged)
-        // ----------------------------------------------------------------
-
         private static List<Rebar> CollectTargetRebars(Document document, UIDocument uiDocument)
         {
             HashSet<ElementId> visitedElementIds = new HashSet<ElementId>();
@@ -239,11 +226,6 @@ namespace ALADIN
                 foreach (ElementId memberId in group.GetMemberIds())
                     CollectRebarsFromElement(document, memberId, visitedElementIds, rebarsById);
         }
-
-        // ----------------------------------------------------------------
-        // Main rebar descriptors
-        // Key: rebarNumber | spanLength | dirX | dirY | startZ | endZ | geometrySignature
-        // ----------------------------------------------------------------
 
         private static List<RebarDescriptor> BuildMainDescriptors(IEnumerable<Rebar> rebars)
         {
@@ -303,12 +285,24 @@ namespace ALADIN
                 ? (mainBodyCurve.GetEndPoint(0).Z + mainBodyCurve.GetEndPoint(1).Z) / 2.0
                 : startPoint.Z;
 
+            // Tọa độ vuông góc với trục rebar — phân biệt các hàng song song:
+            // Rebar trục Y (vector.X ≈ 0):
+            //   → copy sang trái/phải theo X là bình thường (X khác = vẫn cùng hàng)
+            //   → Y_start khác nhau mới là hàng khác → dùng startPlan.Y
+            // Rebar trục X (vector.Y ≈ 0):
+            //   → copy lên/xuống theo Y là bình thường (Y khác = vẫn cùng hàng)
+            //   → X_start khác nhau mới là hàng khác → dùng startPlan.X
+            double perpCoord = Math.Abs(vector.X) < 0.01
+                ? startPlan.Y   // trục Y → hàng khác khi Y khác
+                : startPlan.X;  // trục X → hàng khác khi X khác
+
             string rowKey = string.Join("|",
                 rebarNumber,
                 Quantize(startPlan.DistanceTo(endPlan)),
                 Quantize(vector.X),
                 Quantize(vector.Y),
                 Quantize(keyZ),
+                Quantize(perpCoord),
                 BuildGeometrySignature(curves));
 
             return new RebarDescriptor(rebar, rowKey,
@@ -317,11 +311,6 @@ namespace ALADIN
                 startXYZ: startPoint,
                 endXYZ: endPoint);
         }
-
-        // ----------------------------------------------------------------
-        // Support rebar descriptors
-        // Key: rebarNumber | midLocalX | span | geometrySignature(length only)
-        // ----------------------------------------------------------------
 
         private static List<RebarDescriptor> BuildSupportDescriptors(IEnumerable<Rebar> rebars)
         {
@@ -384,10 +373,6 @@ namespace ALADIN
                 startXYZ: mainCurve.GetEndPoint(0),
                 endXYZ: mainCurve.GetEndPoint(1));
         }
-
-        // ----------------------------------------------------------------
-        // Shared helpers
-        // ----------------------------------------------------------------
 
         private static string GetRebarNumber(Rebar rebar)
         {
@@ -533,10 +518,6 @@ namespace ALADIN
         private static string Quantize(double value) =>
             Math.Round(value / GeometryTolerance).ToString(CultureInfo.InvariantCulture);
 
-        // ----------------------------------------------------------------
-        // Write parameter
-        // ----------------------------------------------------------------
-
         private static bool TryWriteCount(Rebar rebar, int count)
         {
             Parameter parameter = FindWritableCountParameter(rebar);
@@ -564,10 +545,6 @@ namespace ALADIN
             return null;
         }
 
-        // ----------------------------------------------------------------
-        // Inner types
-        // ----------------------------------------------------------------
-
         private class RebarDescriptor
         {
             public RebarDescriptor(Rebar rebar, string rowKey,
@@ -591,9 +568,8 @@ namespace ALADIN
     }
 
     // ====================================================================
-    // NEW: Dialog chọn chế độ lấy rebar
+    // Dialog chọn chế độ lấy rebar
     // ====================================================================
-
     public class SelectionModeDialog : System.Windows.Forms.Form
     {
         private System.Windows.Forms.RadioButton _radioSelection;
@@ -623,7 +599,6 @@ namespace ALADIN
                 Height = 20,
                 Font = new System.Drawing.Font("Tahoma", 9f, System.Drawing.FontStyle.Bold)
             };
-
             _radioSelection = new System.Windows.Forms.RadioButton
             {
                 Text = "1. Chọn đối tượng (Selection hiện tại)",
@@ -633,7 +608,6 @@ namespace ALADIN
                 Height = 22,
                 Checked = true
             };
-
             _radioByView = new System.Windows.Forms.RadioButton
             {
                 Text = "2. By View (toàn bộ rebar trong view)",
@@ -642,7 +616,6 @@ namespace ALADIN
                 Width = 290,
                 Height = 22
             };
-
             _btnOk = new System.Windows.Forms.Button
             {
                 Text = "OK",
@@ -652,7 +625,6 @@ namespace ALADIN
                 Height = 28,
                 DialogResult = System.Windows.Forms.DialogResult.OK
             };
-
             _btnCancel = new System.Windows.Forms.Button
             {
                 Text = "Cancel",
@@ -662,7 +634,6 @@ namespace ALADIN
                 Height = 28,
                 DialogResult = System.Windows.Forms.DialogResult.Cancel
             };
-
             this.AcceptButton = _btnOk;
             this.CancelButton = _btnCancel;
             this.Controls.AddRange(new System.Windows.Forms.Control[]
@@ -673,7 +644,6 @@ namespace ALADIN
     // ====================================================================
     // Debug entry
     // ====================================================================
-
     public class RebarDebugEntry
     {
         public string RebarNumber { get; set; }
@@ -689,7 +659,6 @@ namespace ALADIN
     // ====================================================================
     // Diameter data class
     // ====================================================================
-
     public class DiameterEntry
     {
         public DiameterEntry(string key, string label) { Key = key; Label = label; }
@@ -699,9 +668,8 @@ namespace ALADIN
     }
 
     // ====================================================================
-    // Dialog: 2 cot -- Stirrup/Dai | Thep gia
+    // Dialog: 2 cột -- Stirrup/Đai | Thép giá
     // ====================================================================
-
     public class RebarRoleDialog : System.Windows.Forms.Form
     {
         private System.Windows.Forms.CheckedListBox _excludeList;
@@ -715,11 +683,9 @@ namespace ALADIN
         public RebarRoleDialog(List<DiameterEntry> entries)
         {
             this.Text = "ALADIN – Phân loại Rebar";
-            this.Width = 520;
-            this.Height = 420;
+            this.Width = 520; this.Height = 420;
             this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
-            this.MaximizeBox = false;
-            this.MinimizeBox = false;
+            this.MaximizeBox = false; this.MinimizeBox = false;
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
             this.Font = new System.Drawing.Font("Tahoma", 9f);
 
@@ -758,7 +724,6 @@ namespace ALADIN
                 Width = 2,
                 Height = 280
             };
-
             _excludeList = new System.Windows.Forms.CheckedListBox
             { Left = 12, Top = 70, Width = 238, Height = 262, CheckOnClick = true };
             _supportList = new System.Windows.Forms.CheckedListBox
@@ -817,7 +782,6 @@ namespace ALADIN
     // ====================================================================
     // Debug dialog: 2 tab -- Main Rebar | Support Bar
     // ====================================================================
-
     public class RebarDebugDialog : System.Windows.Forms.Form
     {
         public RebarDebugDialog(
@@ -825,8 +789,7 @@ namespace ALADIN
             List<RebarDebugEntry> supportEntries)
         {
             this.Text = "ALADIN – Rebar Debug";
-            this.Width = 1150;
-            this.Height = 560;
+            this.Width = 1150; this.Height = 560;
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
             this.Font = new System.Drawing.Font("Tahoma", 9f);
 
