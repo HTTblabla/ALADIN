@@ -94,7 +94,8 @@ namespace ALADIN
             }
         }
 
-        private bool BeamsIntersect(
+        // public static — để PlaceFramingSectionDetails gọi được
+        public static bool BeamsIntersect(
             FamilyInstance beam1,
             FamilyInstance beam2)
         {
@@ -144,7 +145,8 @@ namespace ALADIN
             return true;
         }
 
-        private Solid GetLargestSolid(
+        // public static — để PlaceFramingSectionDetails gọi được
+        public static Solid GetLargestSolid(
             Element element)
         {
             Options opt =
