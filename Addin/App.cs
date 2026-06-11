@@ -1,7 +1,7 @@
 using Autodesk.Revit.UI;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
-using ALADIN;
 
 namespace ALADIN
 {
@@ -18,7 +18,7 @@ namespace ALADIN
             }
             catch
             {
-                // Tab already exists.
+                // Tab already exists
             }
 
             RibbonPanel panel = GetOrCreatePanel(application);
@@ -26,18 +26,81 @@ namespace ALADIN
             string assemblyPath =
                 Assembly.GetExecutingAssembly().Location;
 
-            foreach (RibbonButtonInfo buttonInfo in GetButtons())
-            {
-                RibbonHelper.AddPushButton(
+            PulldownButton beamMenu =
+                RibbonHelper.AddPulldownButton(
                     panel,
-                    assemblyPath,
-                    buttonInfo);
+                    "BeamMenu",
+                    "Beam",
+                    "Beam Tools",
+                    largeIcon: RibbonIcons.Beam32,
+    smallIcon: RibbonIcons.Beam16);
+
+            PulldownButton rebarMenu =
+                RibbonHelper.AddPulldownButton(
+                    panel,
+                    "RebarMenu",
+                    "Rebar",
+                    "Rebar Tools",
+                     largeIcon: RibbonIcons.Beam32,
+    smallIcon: RibbonIcons.Beam16);
+
+            PulldownButton floorMenu =
+                RibbonHelper.AddPulldownButton(
+                    panel,
+                    "FloorMenu",
+                    "Floor",
+                    "Floor Tools",
+                     largeIcon: RibbonIcons.Beam32,
+    smallIcon: RibbonIcons.Beam16);
+
+            PulldownButton groupMenu =
+                RibbonHelper.AddPulldownButton(
+                    panel,
+                    "GroupMenu",
+                    "Group",
+                    "Group Tools",
+                     largeIcon: RibbonIcons.Beam32,
+    smallIcon: RibbonIcons.Beam16);
+
+            foreach (RibbonButtonInfo button in GetButtons())
+            {
+                switch (button.Group)
+                {
+                    case "Beam":
+                        RibbonHelper.AddPushButton(
+                            beamMenu,
+                            assemblyPath,
+                            button);
+                        break;
+
+                    case "Rebar":
+                        RibbonHelper.AddPushButton(
+                            rebarMenu,
+                            assemblyPath,
+                            button);
+                        break;
+
+                    case "Floor":
+                        RibbonHelper.AddPushButton(
+                            floorMenu,
+                            assemblyPath,
+                            button);
+                        break;
+
+                    case "Group":
+                        RibbonHelper.AddPushButton(
+                            groupMenu,
+                            assemblyPath,
+                            button);
+                        break;
+                }
             }
 
             return Result.Succeeded;
         }
 
-        public Result OnShutdown(UIControlledApplication application)
+        public Result OnShutdown(
+            UIControlledApplication application)
         {
             return Result.Succeeded;
         }
@@ -45,12 +108,11 @@ namespace ALADIN
         private static RibbonPanel GetOrCreatePanel(
             UIControlledApplication application)
         {
-            foreach (RibbonPanel panel in application.GetRibbonPanels(TabName))
+            foreach (RibbonPanel panel
+                in application.GetRibbonPanels(TabName))
             {
                 if (panel.Name == PanelName)
-                {
                     return panel;
-                }
             }
 
             return application.CreateRibbonPanel(
@@ -63,6 +125,7 @@ namespace ALADIN
             return new List<RibbonButtonInfo>
             {
                 new RibbonButtonInfo(
+                    group: "Rebar",
                     name: "ALADIN.CountRebarRow",
                     text: "Count Rebar Row",
                     commandClass: typeof(CountRebarRowCommand).FullName,
@@ -71,6 +134,7 @@ namespace ALADIN
                     largeIcon: RibbonIcons.CountRebar32),
 
                 new RibbonButtonInfo(
+                    group: "Rebar",
                     name: "ALADIN.DimStirrup",
                     text: "Dim Stirrup",
                     commandClass: typeof(StirrupDimCommand).FullName,
@@ -79,6 +143,34 @@ namespace ALADIN
                     largeIcon: RibbonIcons.DimStirrup32),
 
                 new RibbonButtonInfo(
+                    group: "Rebar",
+                    name: "ALADIN.CheckPartition",
+                    text: "Check Partition",
+                    commandClass: typeof(CheckRebarPartition).FullName,
+                    toolTip: "Check Partition",
+                    smallIcon: RibbonIcons.SelectGroup16,
+                    largeIcon: RibbonIcons.SelectGroup32),
+
+                new RibbonButtonInfo(
+                    group: "Beam",
+                    name: "ALADIN.SelectIntersectingBeams",
+                    text: "Select Intersecting Beams",
+                    commandClass: typeof(SelectIntersectingBeams).FullName,
+                    toolTip: "Select all Intersecting Beams",
+                    smallIcon: RibbonIcons.SelectGroup16,
+                    largeIcon: RibbonIcons.SelectGroup32),
+
+                new RibbonButtonInfo(
+                    group: "Beam",
+                    name: "ALADIN.PlaceFramingSectionDetails",
+                    text: "Place Framing Detail Item",
+                    commandClass: typeof(PlaceFramingSectionDetails).FullName,
+                    toolTip: "Place Framing Detail Item",
+                    smallIcon: RibbonIcons.SelectGroup16,
+                    largeIcon: RibbonIcons.SelectGroup32),
+
+                new RibbonButtonInfo(
+                    group: "Floor",
                     name: "ALADIN.EditSlopeFloor",
                     text: "Edit Slope Floor",
                     commandClass: typeof(SyncFloorSlopeCommand).FullName,
@@ -87,24 +179,11 @@ namespace ALADIN
                     largeIcon: RibbonIcons.EditSlope32),
 
                 new RibbonButtonInfo(
+                    group: "Group",
                     name: "ALADIN.SelectGroupOfElement",
                     text: "Select Group",
                     commandClass: typeof(SelectElementGroup).FullName,
                     toolTip: "Select all elements in the same group.",
-                    smallIcon: RibbonIcons.SelectGroup16,
-                    largeIcon: RibbonIcons.SelectGroup32),
-                     new RibbonButtonInfo(
-                    name: "ALADIN.SelectIntersectingBeams",
-                    text: "Select Intersecting Beams",
-                    commandClass: typeof(SelectIntersectingBeams).FullName,
-                    toolTip: "Select all Intersecting Beams",
-                    smallIcon: RibbonIcons.SelectGroup16,
-                    largeIcon: RibbonIcons.SelectGroup32),
-                       new RibbonButtonInfo(
-                    name: "ALADIN.CheckPartition",
-                    text: "Check Partition",
-                    commandClass: typeof(CheckRebarPartition).FullName,
-                    toolTip: "Check Partition",
                     smallIcon: RibbonIcons.SelectGroup16,
                     largeIcon: RibbonIcons.SelectGroup32)
             };

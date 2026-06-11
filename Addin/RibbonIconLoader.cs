@@ -1,30 +1,29 @@
-using System;
 using System.IO;
 using System.Reflection;
 using System.Windows.Media.Imaging;
 
 namespace ALADIN
 {
-    internal static class RibbonIconLoader
+    public static class RibbonIconLoader
     {
-        public static BitmapImage LoadPng(string fileName)
+        public static BitmapImage LoadPng(string resourceName)
         {
-            string assemblyFolder = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)
-                ?? throw new InvalidOperationException("Assembly directory was not found.");
+            Assembly assembly = Assembly.GetExecutingAssembly();
 
-            string assetPath = Path.Combine(assemblyFolder, "Assets", fileName);
-            if (!File.Exists(assetPath))
+            using (Stream stream = assembly.GetManifestResourceStream(resourceName))
             {
-                throw new FileNotFoundException("Ribbon icon file was not found.", assetPath);
-            }
+                if (stream == null)
+                    return null;
 
-            BitmapImage image = new BitmapImage();
-            image.BeginInit();
-            image.CacheOption = BitmapCacheOption.OnLoad;
-            image.UriSource = new Uri(assetPath, UriKind.Absolute);
-            image.EndInit();
-            image.Freeze();
-            return image;
+                BitmapImage image = new BitmapImage();
+                image.BeginInit();
+                image.StreamSource = stream;
+                image.CacheOption = BitmapCacheOption.OnLoad;
+                image.EndInit();
+                image.Freeze();
+
+                return image;
+            }
         }
     }
 }
