@@ -29,17 +29,20 @@ namespace ALADIN
             try
             {
                 // ── 1. Pick dầm chính ─────────────────────────────────────
-                Reference mainRef = uidoc.Selection.PickObject(
+                IList<Reference> mainRefs = uidoc.Selection.PickObjects(
                     ObjectType.Element,
                     new BeamSelectionFilter(),
-                    "Select main beam");
+                    "Select main beam(s)");
 
-                FamilyInstance mainBeam =
-                    doc.GetElement(mainRef) as FamilyInstance;
+                List<FamilyInstance> mainBeams =
+                    mainRefs
+                        .Select(x => doc.GetElement(x))
+                        .OfType<FamilyInstance>()
+                        .ToList();
 
-                if (mainBeam == null)
+                if (mainBeams.Count == 0)
                 {
-                    message = "Selected element is not a beam.";
+                    message = "No beam selected.";
                     return Result.Failed;
                 }
 
@@ -52,18 +55,52 @@ namespace ALADIN
                         .ToList();
 
                 // ── 3. Gọi SelectIntersectingBeams.BeamsIntersect ─────────
-                ICollection<ElementId> selectedIds =
+                HashSet<ElementId> mainBeamIds =
+                    new HashSet<ElementId>(
+                        mainBeams.Select(x => x.Id));
+
+                List<FamilyInstance> intersectingBeams =
                     allBeams
                         .Where(b =>
-                            b.Id != mainBeam.Id &&
-                            SelectIntersectingBeams.BeamsIntersect(mainBeam, b))
-                        .Select(b => b.Id)
+                            !mainBeamIds.Contains(b.Id) &&
+                            mainBeams.Any(mainBeam =>
+                                SelectIntersectingBeams.BeamsIntersect(mainBeam, b)))
                         .ToList();
 
-                if (selectedIds.Count == 0)
+                if (intersectingBeams.Count == 0)
                 {
                     TaskDialog.Show("Error", "No intersecting beams found.");
                     return Result.Failed;
+                }
+
+                List<BeamFamilyChoice> familyChoices =
+                    intersectingBeams
+                        .GroupBy(GetBeamFamilyName)
+                        .OrderBy(x => x.Key)
+                        .Select(x => new BeamFamilyChoice(x.Key, x.Count()))
+                        .ToList();
+
+                using (BeamFamilySelectionDialog dialog =
+                    new BeamFamilySelectionDialog(familyChoices))
+                {
+                    if (dialog.ShowDialog() != System.Windows.Forms.DialogResult.OK)
+                        return Result.Cancelled;
+
+                    HashSet<string> selectedFamilyNames =
+                        new HashSet<string>(
+                            dialog.SelectedFamilyNames,
+                            StringComparer.OrdinalIgnoreCase);
+
+                    intersectingBeams =
+                        intersectingBeams
+                            .Where(x => selectedFamilyNames.Contains(GetBeamFamilyName(x)))
+                            .ToList();
+                }
+
+                if (intersectingBeams.Count == 0)
+                {
+                    TaskDialog.Show("Error", "No beam family selected.");
+                    return Result.Cancelled;
                 }
 
                 // ── 4. Phần còn lại giữ nguyên từ tool gốc ───────────────
@@ -96,21 +133,14 @@ namespace ALADIN
                     if (!detailSymbol.IsActive)
                         detailSymbol.Activate();
 
-                    foreach (ElementId id in selectedIds)
+                    foreach (FamilyInstance framing in intersectingBeams)
                     {
                         try
                         {
-                            Element elem = doc.GetElement(id);
-
-                            if (elem.Category == null)
+                            if (framing.Category == null)
                                 continue;
 
-                            if (elem.Category.Id.IntegerValue != (int)BuiltInCategory.OST_StructuralFraming)
-                                continue;
-
-                            FamilyInstance framing = elem as FamilyInstance;
-
-                            if (framing == null)
+                            if (framing.Category.Id.IntegerValue != (int)BuiltInCategory.OST_StructuralFraming)
                                 continue;
 
                             LocationCurve lc = framing.Location as LocationCurve;
@@ -193,6 +223,190 @@ namespace ALADIN
             {
                 message = ex.ToString();
                 return Result.Failed;
+            }
+        }
+
+        private static string GetBeamFamilyName(
+            FamilyInstance beam)
+        {
+            FamilySymbol symbol =
+                beam.Symbol;
+
+            if (symbol != null &&
+                symbol.Family != null &&
+                !string.IsNullOrWhiteSpace(symbol.Family.Name))
+            {
+                return symbol.Family.Name;
+            }
+
+            ElementType type =
+                beam.Document.GetElement(beam.GetTypeId()) as ElementType;
+
+            if (type != null &&
+                !string.IsNullOrWhiteSpace(type.FamilyName))
+            {
+                return type.FamilyName;
+            }
+
+            return "<No Family>";
+        }
+    }
+
+    internal class BeamFamilyChoice
+    {
+        public BeamFamilyChoice(
+            string familyName,
+            int beamCount)
+        {
+            FamilyName = familyName;
+            BeamCount = beamCount;
+        }
+
+        public string FamilyName { get; private set; }
+
+        public int BeamCount { get; private set; }
+
+        public override string ToString()
+        {
+            return string.Format(
+                "{0} ({1})",
+                FamilyName,
+                BeamCount);
+        }
+    }
+
+    internal class BeamFamilySelectionDialog
+        : System.Windows.Forms.Form
+    {
+        private readonly System.Windows.Forms.CheckedListBox _familyList;
+
+        public BeamFamilySelectionDialog(
+            IList<BeamFamilyChoice> familyChoices)
+        {
+            Text = "Select Beam Family";
+            Width = 420;
+            Height = 420;
+            MinimizeBox = false;
+            MaximizeBox = false;
+            FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;
+            StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
+
+            System.Windows.Forms.Label label =
+                new System.Windows.Forms.Label
+                {
+                    Text = "Select beam family to place detail items:",
+                    Left = 12,
+                    Top = 12,
+                    Width = 380,
+                    Height = 22
+                };
+
+            _familyList =
+                new System.Windows.Forms.CheckedListBox
+                {
+                    Left = 12,
+                    Top = 40,
+                    Width = 380,
+                    Height = 270,
+                    CheckOnClick = true
+                };
+
+            foreach (BeamFamilyChoice choice in familyChoices)
+            {
+                _familyList.Items.Add(choice, true);
+            }
+
+            System.Windows.Forms.Button selectAllButton =
+                new System.Windows.Forms.Button
+                {
+                    Text = "Select All",
+                    Left = 12,
+                    Top = 320,
+                    Width = 90,
+                    Height = 28
+                };
+
+            selectAllButton.Click += (sender, args) =>
+            {
+                for (int i = 0; i < _familyList.Items.Count; i++)
+                    _familyList.SetItemChecked(i, true);
+            };
+
+            System.Windows.Forms.Button clearButton =
+                new System.Windows.Forms.Button
+                {
+                    Text = "Clear",
+                    Left = 108,
+                    Top = 320,
+                    Width = 90,
+                    Height = 28
+                };
+
+            clearButton.Click += (sender, args) =>
+            {
+                for (int i = 0; i < _familyList.Items.Count; i++)
+                    _familyList.SetItemChecked(i, false);
+            };
+
+            System.Windows.Forms.Button okButton =
+                new System.Windows.Forms.Button
+                {
+                    Text = "OK",
+                    Left = 220,
+                    Top = 320,
+                    Width = 80,
+                    Height = 28,
+                    DialogResult = System.Windows.Forms.DialogResult.OK
+                };
+
+            okButton.Click += (sender, args) =>
+            {
+                if (_familyList.CheckedItems.Count == 0)
+                {
+                    System.Windows.Forms.MessageBox.Show(
+                        "Select at least one beam family.",
+                        "ALADIN",
+                        System.Windows.Forms.MessageBoxButtons.OK,
+                        System.Windows.Forms.MessageBoxIcon.Warning);
+
+                    DialogResult = System.Windows.Forms.DialogResult.None;
+                }
+            };
+
+            System.Windows.Forms.Button cancelButton =
+                new System.Windows.Forms.Button
+                {
+                    Text = "Cancel",
+                    Left = 306,
+                    Top = 320,
+                    Width = 86,
+                    Height = 28,
+                    DialogResult = System.Windows.Forms.DialogResult.Cancel
+                };
+
+            AcceptButton = okButton;
+            CancelButton = cancelButton;
+
+            Controls.AddRange(
+                new System.Windows.Forms.Control[]
+                {
+                    label,
+                    _familyList,
+                    selectAllButton,
+                    clearButton,
+                    okButton,
+                    cancelButton
+                });
+        }
+
+        public IList<string> SelectedFamilyNames
+        {
+            get
+            {
+                return _familyList.CheckedItems
+                    .OfType<BeamFamilyChoice>()
+                    .Select(x => x.FamilyName)
+                    .ToList();
             }
         }
     }

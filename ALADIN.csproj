@@ -68,12 +68,6 @@
     </Reference>
   </ItemGroup>
 
-  <ItemGroup>
-    <Content Include="Assets\**\*.*">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
-  </ItemGroup>
-
   <Target Name="ValidateRevitPaths" BeforeTargets="ResolveReferences">
     <Error Condition="!Exists('$(RevitApiPath)')" Text="Missing Revit API: $(RevitApiPath)" />
     <Error Condition="!Exists('$(RevitApiUiPath)')" Text="Missing Revit API UI: $(RevitApiUiPath)" />
@@ -81,9 +75,15 @@
 
   <ItemGroup>
     <AddinManifestLines Include="&lt;?xml version=&quot;1.0&quot; encoding=&quot;utf-8&quot; standalone=&quot;no&quot;?&gt;" />
+    <Compile Remove="Assets\**" />
+    <EmbeddedResource Remove="Assets\**" />
+    <None Remove="Assets\**" />
+    <Page Remove="Assets\**" />
     <Compile Remove="Addin\CenterWallLineCommand.cs" />
     <Compile Remove="Addin\CheckWallDimension.cs" />
     <Compile Remove="Addin\DragDimensionLeaderCommand.cs" />
+    <None Remove="Resources\icon16.png" />
+    <None Remove="Resources\icon32.png" />
     <AddinManifestLines Include="&lt;RevitAddIns&gt;" />
     <AddinManifestLines Include="  &lt;AddIn Type=&quot;Application&quot;&gt;" />
     <AddinManifestLines Include="    &lt;Name&gt;$(AssemblyName)&lt;/Name&gt;" />
@@ -94,6 +94,26 @@
     <AddinManifestLines Include="    &lt;VendorDescription&gt;$(VendorDescription)&lt;/VendorDescription&gt;" />
     <AddinManifestLines Include="  &lt;/AddIn&gt;" />
     <AddinManifestLines Include="&lt;/RevitAddIns&gt;" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\icon16.png" />
+    <EmbeddedResource Include="Resources\icon32.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Update="Properties\Settings.Designer.cs">
+      <DesignTimeSharedInput>True</DesignTimeSharedInput>
+      <AutoGen>True</AutoGen>
+      <DependentUpon>Settings.settings</DependentUpon>
+    </Compile>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="Properties\Settings.settings">
+      <Generator>SettingsSingleFileGenerator</Generator>
+      <LastGenOutput>Settings.Designer.cs</LastGenOutput>
+    </None>
   </ItemGroup>
 
   <Target Name="WriteAddinManifest" AfterTargets="Build">
