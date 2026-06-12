@@ -25,7 +25,12 @@ namespace ALADIN
     {
         public XYZ TailPoint { get; set; }
         public XYZ HeadPoint { get; set; }
-        public int SpecifyValue { get; set; }  // 0 = Slope, 1 = Height at Tail
+        public XYZ TailOffsetFromFloorMin { get; set; }
+        public XYZ HeadOffsetFromFloorMin { get; set; }
+        public XYZ ArrowVector2D { get; set; }
+        public UV TailRatioInFloor { get; set; }
+        public UV HeadRatioInFloor { get; set; }
+        public int SpecifyValue { get; set; }  // 0 = Slope, 1 = Height at Head
         public double TailHeightOffset { get; set; }
         public double HeadHeightOffset { get; set; }
         public double SlopeValue { get; set; }  // rise/run
@@ -47,6 +52,7 @@ namespace ALADIN
             UIDocument uiDoc = commandData.Application.ActiveUIDocument;
             Document doc = uiDoc.Document;
 
+            // ── Bước 1: Pick sàn chuẩn ───────────────────────────────────────
             TaskDialog.Show("Sync Floor Slope — Bước 1/2",
                 "Click chọn SÀN CHUẨN (đã có slope arrow đúng).");
 
@@ -61,6 +67,7 @@ namespace ALADIN
             Floor srcFloor = doc.GetElement(srcRef) as Floor;
             if (srcFloor == null) { message = "Không phải Floor."; return Result.Failed; }
 
+            // Đọc slope arrow từ sàn chuẩn
             SlopeArrowSnapshot snap = ReadSnapshotTTT(doc, srcFloor);
             if (snap == null)
             {
@@ -70,6 +77,23 @@ namespace ALADIN
                 return Result.Failed;
             }
 
+            // Debug: xác nhận snapshot đọc được từ sàn chuẩn
+            TaskDialog.Show("DEBUG — Snapshot sàn chuẩn",
+                $"TailPoint: {snap.TailPoint?.ToString() ?? "null"}\n" +
+                $"HeadPoint: {snap.HeadPoint?.ToString() ?? "null"}\n" +
+                $"TailOffset: {snap.TailOffsetFromFloorMin?.ToString() ?? "null"}\n" +
+                $"HeadOffset: {snap.HeadOffsetFromFloorMin?.ToString() ?? "null"}\n" +
+                $"ArrowVector2D: {snap.ArrowVector2D?.ToString() ?? "null"}\n" +
+                $"TailRatio: {FormatUV(snap.TailRatioInFloor)}\n" +
+                $"HeadRatio: {FormatUV(snap.HeadRatioInFloor)}\n" +
+                $"Specify: {snap.SpecifyValue} (0=Slope, 1=HeightAtHead)\n" +
+                $"SlopeValue: {snap.SlopeValue}\n" +
+                $"TailHeightOffset: {snap.TailHeightOffset}\n" +
+                $"HeadHeightOffset: {snap.HeadHeightOffset}\n" +
+                $"TailLevel: {snap.TailLevelName ?? "null"}\n" +
+                $"HeadLevel: {snap.HeadLevelName ?? "null"}");
+
+            // ── Bước 2: Pick nhiều sàn đích ──────────────────────────────────
             TaskDialog.Show("Sync Floor Slope — Bước 2/2",
                 "Giữ Ctrl và click chọn các SÀN ĐÍCH cần đồng bộ.\nNhấn Finish khi xong.");
 
@@ -84,6 +108,7 @@ namespace ALADIN
             if (tgtRefs == null || tgtRefs.Count == 0)
             { TaskDialog.Show("Thông báo", "Không có sàn đích nào được chọn."); return Result.Cancelled; }
 
+            // ── Bước 3: Xử lý từng sàn đích ──────────────────────────────────
             int edited = 0, recreated = 0, failed = 0;
             var errs = new List<string>();
 
@@ -98,22 +123,15 @@ namespace ALADIN
                 {
                     if (hasArrow)
                     {
+                        // ── CÓ arrow: dùng SketchEditScope để cho phép
+                        //    arrow nằm ngoài boundary sàn đích
                         EditExistingArrow(doc, tgt, snap);
+                        ShowSlopeArrowCurveDebug(doc, tgt, "AFTER edit");
                         edited++;
                     }
                     else
                     {
-                        TaskDialogResult confirm = TaskDialog.Show(
-                            "Cảnh báo",
-                            $"Floor {tgt.Id.IntegerValue} chưa có Slope Arrow.\n\n" +
-                            "⚠ Nếu tiếp tục, sàn này sẽ bị XÓA và TẠO MỚI " +
-                            "(mất tag/dimension liên kết và ElementId thay đổi).\n\n" +
-                            "Tiếp tục với sàn này?",
-                            TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.Cancel);
-
-                        if (confirm != TaskDialogResult.Yes)
-                            continue;
-
+                        // ── CHƯA có arrow: xóa & recreate với Floor.Create()
                         using (var tx = new Transaction(doc, $"Recreate Floor With Slope {tgt.Id}"))
                         {
                             tx.Start();
@@ -121,7 +139,9 @@ namespace ALADIN
                             tx.Commit();
                         }
 
+                        // Set thêm params sau recreate qua SketchEditScope
                         EditExistingArrow(doc, tgt, snap);
+                        ShowSlopeArrowCurveDebug(doc, tgt, "AFTER recreate/edit");
                         recreated++;
                     }
                 }
@@ -136,6 +156,7 @@ namespace ALADIN
                 }
             }
 
+            // ── Kết quả ───────────────────────────────────────────────────────
             string resultMsg =
                 $"✅ Edit trực tiếp:  {edited} sàn\n" +
                 $"🔄 Tạo mới (recreate): {recreated} sàn";
@@ -148,88 +169,61 @@ namespace ALADIN
 
         // ═══════════════════════════════════════════════════════════════════════
         //  EDIT ARROW ĐÃ CÓ
-        //
-        //  Vấn đề: nếu tail/head của arrow đang JOIN với boundary line của sketch,
-        //  Revit tạo coincident constraint — SetGeometryCurve/LocationCurve không
-        //  thể phá vỡ constraint đó.
-        //
-        //  Giải pháp: xóa arrow cũ và tạo arrow MỚI trong cùng SketchEditScope.
-        //  Arrow mới không có constraint nào → đặt tự do ở bất kỳ đâu.
+        //  Dùng SketchEditScope để arrow có thể nằm ngoài boundary sàn đích.
+        //  SketchEditScope tự quản lý transaction — KHÔNG wrap bằng Transaction
+        //  bên ngoài.
         // ═══════════════════════════════════════════════════════════════════════
         private void EditExistingArrow(Document doc, Floor floor, SlopeArrowSnapshot snap)
         {
             Line targetLine = BuildSlopeArrowLineForFloor(doc, floor, snap);
 
-            Sketch floorSketch = GetFloorSketch(doc, floor);
-            if (floorSketch == null)
-                throw new InvalidOperationException("Không lấy được Sketch của sàn.");
-
-            // Lấy ElementId của arrow cũ TRƯỚC khi vào SketchEditScope
-            ModelCurve oldArrow = FindSlopeArrowTTT(doc, floor);
-            if (oldArrow == null)
-                throw new InvalidOperationException("Không tìm thấy slope arrow.");
-            ElementId oldArrowId = oldArrow.Id;
-
-            GraphicsStyle slopeStyle = GetSlopeArrowStyle(doc);
-
-            var ses = new SketchEditScope(doc, "Replace Slope Arrow");
-            try
+            using (var ses = new SketchEditScope(doc, "Edit Slope Arrow"))
             {
+                Sketch floorSketch = GetFloorSketch(doc, floor);
+                if (floorSketch == null)
+                    throw new InvalidOperationException("Không lấy được Sketch của sàn.");
                 ses.Start(floorSketch.Id);
 
-                // Transaction 1: xóa arrow cũ
-                using (var tx = new Transaction(doc, "Delete Old Arrow"))
+                // Tìm lại arrow BÊN TRONG SketchEditScope
+                ModelCurve arrow = FindSlopeArrowTTT(doc, floor);
+                if (arrow == null)
+                    throw new InvalidOperationException("Không tìm thấy slope arrow trong SketchEditScope.");
+
+                Line curLine = arrow.GeometryCurve as Line;
+                TaskDialog.Show("DEBUG — Chosen Slope Arrow",
+                    $"Floor: {floor.Id.IntegerValue}\n" +
+                    $"CurveId: {arrow.Id.IntegerValue}\n" +
+                    $"Current: {FormatPoint(curLine?.GetEndPoint(0))} -> {FormatPoint(curLine?.GetEndPoint(1))}\n" +
+                    $"Target: {FormatPoint(targetLine.GetEndPoint(0))} -> {FormatPoint(targetLine.GetEndPoint(1))}");
+
+                using (var tx = new Transaction(doc, "Set Arrow Geometry And Params"))
                 {
                     tx.Start();
-                    doc.Delete(oldArrowId);
+
+                    // Set geometry TRƯỚC, params SAU
+                    arrow.SetGeometryCurve(targetLine, false);
                     doc.Regenerate();
+                    SetArrowParams(doc, arrow, snap);
+                    doc.Regenerate();
+
                     tx.Commit();
                 }
 
-                // Transaction 2: tạo arrow mới + set params
-                using (var tx = new Transaction(doc, "Create New Arrow"))
-                {
-                    tx.Start();
-
-                    ModelCurve newArrow = doc.Create.NewModelCurve(
-                        targetLine, floorSketch.SketchPlane);
-
-                    if (slopeStyle != null)
-                        newArrow.LineStyle = slopeStyle;
-
-                    doc.Regenerate();
-
-                    SetArrowParams(doc, newArrow, snap);
-                    doc.Regenerate();
-
-                    tx.Commit();
-                }
+                Line finalLine = arrow.GeometryCurve as Line;
+                TaskDialog.Show("DEBUG — After Set Curve",
+                    $"Floor: {floor.Id.IntegerValue}\n" +
+                    $"Wanted Tail: {FormatPoint(targetLine.GetEndPoint(0))}\n" +
+                    $"Wanted Head: {FormatPoint(targetLine.GetEndPoint(1))}\n" +
+                    $"Actual p0: {FormatPoint(finalLine?.GetEndPoint(0))}\n" +
+                    $"Actual p1: {FormatPoint(finalLine?.GetEndPoint(1))}\n" +
+                    $"Tail error: {FormatDistance(finalLine?.GetEndPoint(0), targetLine.GetEndPoint(0))}\n" +
+                    $"Head error: {FormatDistance(finalLine?.GetEndPoint(1), targetLine.GetEndPoint(1))}");
 
                 ses.Commit(new NoAbortFailureHandler());
             }
-            catch (Exception)
-            {
-                // Đảm bảo thoát khỏi SketchEditScope dù lỗi gì
-                // để document không bị kẹt ở edit mode
-                try { ses.Cancel(); } catch { }
-                throw; // re-throw để caller biết lỗi
-            }
         }
 
-        /// <summary>
-        /// Lấy GraphicsStyle "Slope Arrow" từ sub-category của Lines.
-        /// </summary>
-        private static GraphicsStyle GetSlopeArrowStyle(Document doc)
-        {
-            Category linesCat = doc.Settings.Categories.get_Item(BuiltInCategory.OST_Lines);
-            if (linesCat == null) return null;
-            foreach (Category sub in linesCat.SubCategories)
-                if (sub.Name.IndexOf("Slope", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    sub.Name.IndexOf("Arrow", StringComparison.OrdinalIgnoreCase) >= 0)
-                    return sub.GetGraphicsStyle(GraphicsStyleType.Projection);
-            return null;
-        }
-
+        // XY trùng 100% với sàn gốc, Z dùng của sàn đích
         private Line BuildSlopeArrowLineForFloor(Document doc, Floor targetFloor, SlopeArrowSnapshot snap)
         {
             Level level = doc.GetElement(targetFloor.LevelId) as Level;
@@ -259,6 +253,7 @@ namespace ALADIN
                                      ?.AsInteger() == 1;
 
             var backup = BackupParams(oldFloor);
+
             Line slopeArrowLine = BuildSlopeArrowLineFromSnapshot(snap);
             double slope = snap.SlopeValue;
 
@@ -266,25 +261,17 @@ namespace ALADIN
 
             Floor newFloor = Floor.Create(doc, profile, typeId, levelId,
                                           isStructural, slopeArrowLine, slope);
+
             RestoreParams(newFloor, backup);
+
             return newFloor;
         }
 
-        // ═══════════════════════════════════════════════════════════════════════
-        //  SET ARROW PARAMS
-        //  Specify: 0 = Slope, 1 = Height at Tail (theo Revit UI)
-        //  Khi Specify = 1 (Height at Tail): chỉ set Height Offset at Tail + Level at Tail
-        //                                    KHÔNG set Head vì Revit tính tự động từ Slope
-        //  Khi Specify = 0 (Slope): set Slope value + Level at Tail + Height Offset at Tail
-        // ═══════════════════════════════════════════════════════════════════════
         private void SetArrowParams(Document doc, ModelCurve arrow, SlopeArrowSnapshot snap)
         {
-            // Set Specify trước để Revit unlock đúng các param phụ thuộc
             SetParam(arrow, "Specify", snap.SpecifyValue);
-            doc.Regenerate();
-
-            // Tail — luôn set dù Specify là gì
             SetParam(arrow, "Height Offset at Tail", snap.TailHeightOffset);
+
             var tailLvl = RemapLevel(doc, snap.TailLevelId, snap.TailLevelName);
             if (tailLvl != null) SetParam(arrow, "Level at Tail", tailLvl);
 
@@ -292,10 +279,8 @@ namespace ALADIN
             {
                 SetParam(arrow, "Slope", snap.SlopeValue);
             }
-            else // Height at Tail (SpecifyValue == 1)
+            else // Height at Head
             {
-                // Khi Specify = Height at Tail, Revit dùng Head để xác định hướng kết thúc
-                // Head height offset điều chỉnh cao độ đầu kia
                 SetParam(arrow, "Height Offset at Head", snap.HeadHeightOffset);
                 var headLvl = RemapLevel(doc, snap.HeadLevelId, snap.HeadLevelName);
                 if (headLvl != null) SetParam(arrow, "Level at Head", headLvl);
@@ -313,6 +298,7 @@ namespace ALADIN
             Line line = arrow.GeometryCurve as Line;
             if (line == null) return null;
 
+            FloorPlanBounds bounds = GetFloorPlanBounds(doc, floor);
             XYZ tailPoint = line.GetEndPoint(0);
             XYZ headPoint = line.GetEndPoint(1);
 
@@ -320,7 +306,12 @@ namespace ALADIN
             {
                 TailPoint = tailPoint,
                 HeadPoint = headPoint,
-                SpecifyValue = arrow.LookupParameter("Specify")?.AsInteger() ?? 0,
+                TailOffsetFromFloorMin = GetOffsetFromFloorMin(tailPoint, bounds),
+                HeadOffsetFromFloorMin = GetOffsetFromFloorMin(headPoint, bounds),
+                ArrowVector2D = GetPlanVector(tailPoint, headPoint),
+                TailRatioInFloor = GetRatioInFloor(tailPoint, bounds),
+                HeadRatioInFloor = GetRatioInFloor(headPoint, bounds),
+                SpecifyValue = arrow.LookupParameter("Specify")?.AsInteger() ?? 1,
                 TailHeightOffset = arrow.LookupParameter("Height Offset at Tail")?.AsDouble() ?? 0,
                 HeadHeightOffset = arrow.LookupParameter("Height Offset at Head")?.AsDouble() ?? 0,
                 SlopeValue = arrow.LookupParameter("Slope")?.AsDouble() ?? 0,
@@ -341,22 +332,85 @@ namespace ALADIN
         {
             XYZ tail = snap.TailPoint;
             XYZ head = snap.HeadPoint;
+
             if (tail.DistanceTo(head) < 1e-9)
                 throw new InvalidOperationException("Slope arrow tail/head are too close.");
+
             return Line.CreateBound(tail, head);
         }
 
+        private static XYZ GetPlanVector(XYZ start, XYZ end)
+        {
+            return new XYZ(end.X - start.X, end.Y - start.Y, 0);
+        }
 
+        private static XYZ GetOffsetFromFloorMin(XYZ point, FloorPlanBounds bounds)
+        {
+            return new XYZ(point.X - bounds.MinX, point.Y - bounds.MinY, 0);
+        }
 
+        private static XYZ PointFromFloorMin(FloorPlanBounds bounds, XYZ offset, double z)
+        {
+            return new XYZ(bounds.MinX + offset.X, bounds.MinY + offset.Y, z);
+        }
 
+        private static UV GetRatioInFloor(XYZ point, FloorPlanBounds bounds)
+        {
+            double u = bounds.Width > 1e-9 ? (point.X - bounds.MinX) / bounds.Width : 0;
+            double v = bounds.Height > 1e-9 ? (point.Y - bounds.MinY) / bounds.Height : 0;
+            return new UV(u, v);
+        }
+
+        private static XYZ PointFromFloorRatio(FloorPlanBounds bounds, UV ratio, double z)
+        {
+            return new XYZ(
+                bounds.MinX + ratio.U * bounds.Width,
+                bounds.MinY + ratio.V * bounds.Height,
+                z);
+        }
+
+        private FloorPlanBounds GetFloorPlanBounds(Document doc, Floor floor)
+        {
+            try
+            {
+                IList<CurveLoop> profile = GetFloorProfile(doc, floor);
+                double minX = double.MaxValue;
+                double minY = double.MaxValue;
+                double maxX = double.MinValue;
+                double maxY = double.MinValue;
+
+                foreach (CurveLoop loop in profile)
+                {
+                    foreach (Curve curve in loop)
+                    {
+                        foreach (XYZ point in curve.Tessellate())
+                        {
+                            minX = Math.Min(minX, point.X);
+                            minY = Math.Min(minY, point.Y);
+                            maxX = Math.Max(maxX, point.X);
+                            maxY = Math.Max(maxY, point.Y);
+                        }
+                    }
+                }
+
+                if (minX < double.MaxValue && minY < double.MaxValue &&
+                    maxX > double.MinValue && maxY > double.MinValue)
+                    return new FloorPlanBounds(minX, minY, maxX, maxY);
+            }
+            catch { }
+
+            BoundingBoxXYZ bbox = floor.get_BoundingBox(null);
+            if (bbox == null)
+                throw new InvalidOperationException("Không lấy được bounds của sàn để remap slope arrow.");
+
+            return new FloorPlanBounds(bbox.Min.X, bbox.Min.Y, bbox.Max.X, bbox.Max.Y);
+        }
 
         private ModelCurve FindSlopeArrowTTT(Document doc, Floor floor)
         {
-            IList<ElementId> depIds = floor.GetDependentElements(null);
-            ModelCurve result = null;
-            double bestScore = double.MinValue;
-            var debugLines = new List<string>();
+            var candidates = new List<(ElementId id, string elType, string catName, ModelCurve mc)>();
 
+            IList<ElementId> depIds = floor.GetDependentElements(null);
             foreach (var id in depIds)
             {
                 Element el = doc.GetElement(id);
@@ -364,25 +418,94 @@ namespace ALADIN
                 string catName = el.Category?.Name ?? "no-cat";
                 string elType = el.GetType().Name;
                 ModelCurve mc = el as ModelCurve;
+                candidates.Add((id, elType, catName, mc));
+            }
+
+            ModelCurve result = null;
+            double bestScore = double.MinValue;
+            var debugLines = new List<string>();
+
+            foreach (var (id, elType, catName, mc) in candidates)
+            {
                 bool isSlope = mc != null && IsSlopeArrowShaft(mc);
                 double length = GetModelCurveLength(mc);
                 double score = isSlope ? length : double.MinValue;
+
                 if (mc != null && mc.LookupParameter("Height Offset at Tail") != null)
                     score += 1000000.0;
 
-                debugLines.Add($"  Id={id.IntegerValue} | {elType} | cat={catName} | len={length:0.###} | IsSlopeArrow={isSlope}");
+                debugLines.Add(
+                    $"  Id={id.IntegerValue} | {elType} | cat={catName} | len={length:0.###} | IsSlopeArrow={isSlope}");
 
-                if (isSlope && score > bestScore) { bestScore = score; result = mc; }
+                if (isSlope && score > bestScore)
+                {
+                    bestScore = score;
+                    result = mc;
+                }
             }
 
             if (result == null)
             {
-                string msg = $"Floor {floor.Id.IntegerValue}: {depIds.Count} dependent elements\n" +
+                string msg = $"Floor {floor.Id.IntegerValue}: {candidates.Count} dependent elements\n" +
                              string.Join("\n", debugLines.Take(30));
                 TaskDialog.Show("DEBUG — Dependent Elements", msg);
             }
 
             return result;
+        }
+
+        private void ShowSlopeArrowCurveDebug(Document doc, Floor floor, string title)
+        {
+            IList<ElementId> depIds = floor.GetDependentElements(null);
+            var lines = new List<string>();
+
+            foreach (ElementId id in depIds)
+            {
+                Element el = doc.GetElement(id);
+                ModelCurve mc = el as ModelCurve;
+                if (el == null || mc == null) continue;
+
+                Curve curve = null;
+                try { curve = mc.GeometryCurve; } catch { }
+
+                Line line = curve as Line;
+                XYZ p0 = line?.GetEndPoint(0);
+                XYZ p1 = line?.GetEndPoint(1);
+                string endpoints = line == null
+                    ? "not-line"
+                    : $"p0={FormatPoint(p0)} p1={FormatPoint(p1)}";
+
+                bool hasSpecify = mc.LookupParameter("Specify") != null;
+                bool hasSlope = mc.LookupParameter("Slope") != null;
+                bool hasTail = mc.LookupParameter("Height Offset at Tail") != null;
+
+                lines.Add(
+                    $"Id={id.IntegerValue} cat={mc.Category?.Name ?? "no-cat"} " +
+                    $"len={(curve?.Length ?? 0):0.###} slopeParam={hasSlope} specify={hasSpecify} tailParam={hasTail}\n  {endpoints}");
+            }
+
+            if (lines.Count == 0)
+            {
+                TaskDialog.Show($"DEBUG Slope Curves — {title}", $"Floor {floor.Id.IntegerValue}: no dependent ModelCurve found.");
+                return;
+            }
+
+            TaskDialog.Show(
+                $"DEBUG Slope Curves — {title}",
+                $"Floor {floor.Id.IntegerValue}: {lines.Count} dependent ModelCurve(s)\n" +
+                string.Join("\n", lines.Take(20)));
+        }
+
+        private static string FormatPoint(XYZ point)
+        {
+            if (point == null) return "null";
+            return $"({point.X:0.###}, {point.Y:0.###}, {point.Z:0.###})";
+        }
+
+        private static string FormatDistance(XYZ a, XYZ b)
+        {
+            if (a == null || b == null) return "null";
+            return a.DistanceTo(b).ToString("0.#########");
         }
 
         private bool HasSlopeArrow(Document doc, Floor floor) =>
@@ -402,6 +525,9 @@ namespace ALADIN
             catch { return 0.0; }
         }
 
+        // ═══════════════════════════════════════════════════════════════════════
+        //  LẤY PROFILE (CurveLoop) CỦA FLOOR
+        // ═══════════════════════════════════════════════════════════════════════
         private IList<CurveLoop> GetFloorProfile(Document doc, Floor floor)
         {
             Sketch sketch = GetFloorSketch(doc, floor);
@@ -421,12 +547,16 @@ namespace ALADIN
             foreach (GeometryObject obj in floor.get_Geometry(geomOpts))
             {
                 if (obj is Solid solid)
+                {
                     foreach (Face face in solid.Faces)
+                    {
                         if (face.ComputeNormal(new UV(0.5, 0.5)).Z > 0.9)
                         {
                             var loops = face.GetEdgesAsCurveLoops().ToList();
                             if (loops.Count > 0) return loops;
                         }
+                    }
+                }
             }
             throw new InvalidOperationException("Không lấy được profile của sàn.");
         }
@@ -456,6 +586,9 @@ namespace ALADIN
             return null;
         }
 
+        // ═══════════════════════════════════════════════════════════════════════
+        //  BACKUP / RESTORE PARAMS
+        // ═══════════════════════════════════════════════════════════════════════
         private static readonly BuiltInParameter[] BackupBIPs =
         {
             BuiltInParameter.ALL_MODEL_MARK,
@@ -496,6 +629,9 @@ namespace ALADIN
             }
         }
 
+        // ═══════════════════════════════════════════════════════════════════════
+        //  HELPERS
+        // ═══════════════════════════════════════════════════════════════════════
         private static void SetParam(Element el, string name, double value)
         { var p = el.LookupParameter(name); if (p != null && !p.IsReadOnly) p.Set(value); }
 
@@ -517,8 +653,30 @@ namespace ALADIN
             return null;
         }
 
+        private static string FormatUV(UV uv)
+        {
+            if (uv == null) return "null";
+            return $"({uv.U:0.####}, {uv.V:0.####})";
+        }
+
+        private class FloorPlanBounds
+        {
+            public FloorPlanBounds(double minX, double minY, double maxX, double maxY)
+            {
+                MinX = minX; MinY = minY; MaxX = maxX; MaxY = maxY;
+            }
+            public double MinX { get; }
+            public double MinY { get; }
+            public double MaxX { get; }
+            public double MaxY { get; }
+            public double Width => MaxX - MinX;
+            public double Height => MaxY - MinY;
+        }
     }
 
+    // ═══════════════════════════════════════════════════════════════════════════
+    //  FAILURE HANDLER
+    // ═══════════════════════════════════════════════════════════════════════════
     internal class NoAbortFailureHandler : IFailuresPreprocessor
     {
         public FailureProcessingResult PreprocessFailures(FailuresAccessor a)
