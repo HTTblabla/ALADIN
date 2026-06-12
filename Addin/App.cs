@@ -32,8 +32,8 @@ namespace ALADIN
                     "BeamMenu",
                     "Beam",
                     "Beam Tools",
-                    largeIcon: RibbonIcons.Beam32,
-    smallIcon: RibbonIcons.Beam16);
+                    largeIcon: RibbonIcons.pant32,
+    smallIcon: RibbonIcons.pant16);
 
             PulldownButton rebarMenu =
                 RibbonHelper.AddPulldownButton(
@@ -41,8 +41,8 @@ namespace ALADIN
                     "RebarMenu",
                     "Rebar",
                     "Rebar Tools",
-                     largeIcon: RibbonIcons.Beam32,
-    smallIcon: RibbonIcons.Beam16);
+                     largeIcon: RibbonIcons.pant32,
+    smallIcon: RibbonIcons.pant16);
 
             PulldownButton floorMenu =
                 RibbonHelper.AddPulldownButton(
@@ -50,8 +50,8 @@ namespace ALADIN
                     "FloorMenu",
                     "Floor",
                     "Floor Tools",
-                     largeIcon: RibbonIcons.Beam32,
-    smallIcon: RibbonIcons.Beam16);
+                     largeIcon: RibbonIcons.pant32,
+    smallIcon: RibbonIcons.pant16);
 
             PulldownButton groupMenu =
                 RibbonHelper.AddPulldownButton(
@@ -59,8 +59,8 @@ namespace ALADIN
                     "GroupMenu",
                     "Group",
                     "Group Tools",
-                     largeIcon: RibbonIcons.Beam32,
-    smallIcon: RibbonIcons.Beam16);
+                     largeIcon: RibbonIcons.pant32,
+    smallIcon: RibbonIcons.pant16);
 
             foreach (RibbonButtonInfo button in GetButtons())
             {
