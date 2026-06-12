@@ -1,0 +1,16 @@
+<Solution>
+  <Configurations>
+    <BuildType Name="Debug2022" />
+    <BuildType Name="Debug2023" />
+    <BuildType Name="Debug2024" />
+    <BuildType Name="Debug2025" />
+    <BuildType Name="Release2022" />
+    <BuildType Name="Release2023" />
+    <BuildType Name="Release2024" />
+    <BuildType Name="Release2025" />
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="ALADIN.csproj">
+    <Platform Project="x64" />
+  </Project>
+</Solution>
