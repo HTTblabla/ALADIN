@@ -84,6 +84,19 @@
     <Compile Remove="Addin\DragDimensionLeaderCommand.cs" />
     <None Remove="Resources\icon16.png" />
     <None Remove="Resources\icon32.png" />
+    <None Remove="Resources\pants\blue_16.png" />
+    <None Remove="Resources\pants\blue_32.png" />
+    <None Remove="Resources\pants\green_16.png" />
+    <None Remove="Resources\pants\green_32.png" />
+    <None Remove="Resources\pants\pant16.png" />
+    <None Remove="Resources\pants\pant32.png" />
+    <None Remove="Resources\pants\pink.png" />
+    <None Remove="Resources\pants\pink_16.png" />
+    <None Remove="Resources\pants\pink_32.png" />
+    <None Remove="Resources\pants\red_16.png" />
+    <None Remove="Resources\pants\red_32.png" />
+    <None Remove="Resources\pants\yellow_16.png" />
+    <None Remove="Resources\pants\yellow_32.png" />
     <AddinManifestLines Include="&lt;RevitAddIns&gt;" />
     <AddinManifestLines Include="  &lt;AddIn Type=&quot;Application&quot;&gt;" />
     <AddinManifestLines Include="    &lt;Name&gt;$(AssemblyName)&lt;/Name&gt;" />
@@ -97,8 +110,19 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Resources\icon16.png" />
-    <EmbeddedResource Include="Resources\icon32.png" />
+    <EmbeddedResource Include="Resources\pants\blue_16.png" />
+    <EmbeddedResource Include="Resources\pants\blue_32.png" />
+    <EmbeddedResource Include="Resources\pants\green_16.png" />
+    <EmbeddedResource Include="Resources\pants\green_32.png" />
+    <EmbeddedResource Include="Resources\pants\pant16.png" />
+    <EmbeddedResource Include="Resources\pants\pant32.png" />
+    <EmbeddedResource Include="Resources\pants\pink.png" />
+    <EmbeddedResource Include="Resources\pants\pink_16.png" />
+    <EmbeddedResource Include="Resources\pants\pink_32.png" />
+    <EmbeddedResource Include="Resources\pants\red_16.png" />
+    <EmbeddedResource Include="Resources\pants\red_32.png" />
+    <EmbeddedResource Include="Resources\pants\yellow_16.png" />
+    <EmbeddedResource Include="Resources\pants\yellow_32.png" />
   </ItemGroup>
 
   <ItemGroup>

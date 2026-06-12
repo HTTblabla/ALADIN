@@ -14,7 +14,7 @@ namespace ALADIN
     [Transaction(TransactionMode.Manual)]
     public class CountRebarRowCommand : IExternalCommand
     {
-        private const double GeometryTolerance = 0.00328084; // 1 mm in feet
+        private const double GeometryTolerance = 0.00328084*3; // 3 mm in feet
         private const string CountParameterName = "count";
 
         public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
