@@ -81,6 +81,7 @@ namespace ALADIN
                     if (hasArrow)
                     {
                         EditExistingArrow(doc, tgt, snap);
+                        EditExistingArrow(doc, tgt, snap);
                         edited++;
                     }
                     else
@@ -98,6 +99,7 @@ namespace ALADIN
                             tgt = RecreateFloorWithSlope(doc, tgt, snap);
                             tx.Commit();
                         }
+                        EditExistingArrow(doc, tgt, snap);
                         EditExistingArrow(doc, tgt, snap);
                         recreated++;
                     }
@@ -152,12 +154,24 @@ namespace ALADIN
 
                         if (tailOnBoundary || headOnBoundary)
                         {
-                            XYZ shiftedTail = tailOnBoundary
-                                ? ShiftTowardCenter(curTail, center, ShiftDistanceFeet)
-                                : curTail;
-                            XYZ shiftedHead = headOnBoundary
-                                ? ShiftTowardCenter(curHead, center, ShiftDistanceFeet)
-                                : curHead;
+                            XYZ shiftedTail = curTail;
+                            XYZ shiftedHead = curHead;
+
+                            const int maxIter = 20;
+
+                            if (tailOnBoundary)
+                            {
+                                int guard = 0;
+                                while (IsPointOnBoundary(shiftedTail, boundaryLoops) && guard++ < maxIter)
+                                    shiftedTail = ShiftTowardCenter(shiftedTail, center, ShiftDistanceFeet);
+                            }
+
+                            if (headOnBoundary)
+                            {
+                                int guard = 0;
+                                while (IsPointOnBoundary(shiftedHead, boundaryLoops) && guard++ < maxIter)
+                                    shiftedHead = ShiftTowardCenter(shiftedHead, center, ShiftDistanceFeet);
+                            }
 
                             if (shiftedTail.DistanceTo(shiftedHead) > 1e-6)
                             {
