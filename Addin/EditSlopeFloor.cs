@@ -18,7 +18,7 @@ namespace ALADIN
     {
         public XYZ TailPoint { get; set; }
         public XYZ HeadPoint { get; set; }
-        public int SpecifyValue { get; set; }  // 0 = Slope, 1 = Height at Tail
+        public int SpecifyValue { get; set; }  // 0 = Height at Tail (and Head), != 0 = Slope
         public double TailHeightOffset { get; set; }
         public double HeadHeightOffset { get; set; }
         public double SlopeValue { get; set; }
@@ -298,6 +298,11 @@ namespace ALADIN
         // Specify (SPECIFY_SLOPE_OR_OFFSET): 0 = Slope, 1 = Height at Tail
         private void SetArrowParams(Document doc, ModelCurve arrow, SlopeArrowSnapshot snap)
         {
+            // Toggle Specify qua giá trị khác rồi đặt lại giá trị đích thật.
+            // Việc "đổi qua đổi lại" thực sự (không phải set cùng giá trị cũ)
+            // buộc Revit rebuild bộ tham số tương ứng với mode mới
+            // (Level at Head / Height Offset at Head khi chuyển Slope -> Height at Tail,
+            // hoặc Slope khi chuyển Height at Tail -> Slope).
             SetParam(arrow, BuiltInParameter.SPECIFY_SLOPE_OR_OFFSET, snap.SpecifyValue);
             doc.Regenerate();
 
@@ -308,18 +313,69 @@ namespace ALADIN
             SetParam(arrow, BuiltInParameter.SLOPE_START_HEIGHT, snap.TailHeightOffset);
             doc.Regenerate();
 
-            if (snap.SpecifyValue == 0) // Slope
+            // Specify (SPECIFY_SLOPE_OR_OFFSET): 0 = Height at Tail (and Head), != 0 = Slope
+            if (snap.SpecifyValue != 0) // Slope
             {
                 SetParam(arrow, BuiltInParameter.ROOF_SLOPE, snap.SlopeValue);
+                doc.Regenerate();
             }
-            else // Height at Tail / Head
+            else // Height at Tail (and Head)
             {
                 var headLvl = RemapLevel(doc, snap.HeadLevelId, snap.HeadLevelName);
                 if (headLvl != null) SetParam(arrow, BuiltInParameter.SLOPE_ARROW_LEVEL_END, headLvl);
-                doc.Regenerate();
-
                 SetParam(arrow, BuiltInParameter.SLOPE_END_HEIGHT, snap.HeadHeightOffset);
                 doc.Regenerate();
+
+                // Một số version Revit reset Height Offset at Head sau Regenerate
+                // đầu tiên (do Level at Head thay đổi); set lại lần 2.
+                SetParam(arrow, BuiltInParameter.SLOPE_END_HEIGHT, snap.HeadHeightOffset);
+                doc.Regenerate();
+            }
+        }
+
+        /// <summary>
+        /// Dump toàn bộ parameter của element ra TaskDialog: tên hiển thị,
+        /// tên BuiltInParameter enum (nếu có), StorageType, và giá trị. TEMP DEBUG.
+        /// </summary>
+        private static void DumpParams(Element el)
+        {
+            var lines = new List<string>();
+            lines.Add($"Element Id: {el.Id.IntegerValue}");
+            lines.Add($"Category: {el.Category?.Name}");
+            lines.Add("----------------------------------------");
+
+            foreach (Parameter p in el.Parameters)
+            {
+                string bip = "—";
+                if (p.Definition is InternalDefinition idef)
+                {
+                    try { bip = idef.BuiltInParameter.ToString(); }
+                    catch { bip = "—"; }
+                }
+
+                string val;
+                try
+                {
+                    switch (p.StorageType)
+                    {
+                        case StorageType.Double: val = p.AsDouble().ToString("F4"); break;
+                        case StorageType.Integer: val = p.AsInteger().ToString(); break;
+                        case StorageType.String: val = p.AsString(); break;
+                        case StorageType.ElementId: val = p.AsElementId()?.IntegerValue.ToString(); break;
+                        default: val = "?"; break;
+                    }
+                }
+                catch { val = "<err>"; }
+
+                lines.Add($"{p.Definition.Name} | BIP={bip} | {p.StorageType} | = {val}");
+            }
+
+            const int chunkSize = 1800;
+            string full = string.Join("\n", lines);
+            for (int i = 0; i < full.Length; i += chunkSize)
+            {
+                string chunk = full.Substring(i, Math.Min(chunkSize, full.Length - i));
+                TaskDialog.Show("PARAM DUMP (after SetArrowParams)", chunk);
             }
         }
 
