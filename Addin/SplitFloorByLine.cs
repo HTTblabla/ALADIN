@@ -106,6 +106,11 @@ namespace ALADIN
                     return Result.Failed;
                 }
 
+                // ── STEP 5b: Lọc chỉ giữ pieces nằm bên trong boundary gốc ──
+                // Loại bỏ các face "ma" tạo ra từ vùng khuyết của sàn (ví dụ:
+                // sàn hình L, đường cắt đi qua góc khuyết tạo thêm tam giác bên ngoài).
+                pieces = FilterPiecesInsideOriginal(pieces, floorLoops);
+
                 if (pieces.Count <= 1)
                 {
                     TaskDialog.Show("SplitFloor",
@@ -165,6 +170,148 @@ namespace ALADIN
                 message = ex.Message;
                 return Result.Failed;
             }
+        }
+
+        // ════════════════════════════════════════════════════════════════════
+        //  Lọc pieces — chỉ giữ những piece có centroid nằm bên trong
+        //  outer boundary gốc của sàn (và ngoài các lỗ gốc).
+        //
+        //  Vấn đề: PolygonSplitter trả về toàn bộ face của planar arrangement,
+        //  bao gồm cả face "ma" nằm trong vùng khuyết của sàn L/U/T-shape
+        //  (vùng không phải sàn nhưng bị đường cắt tạo thành region kín).
+        //
+        //  Giải pháp: tính centroid của mỗi piece rồi kiểm tra:
+        //    - Phải nằm INSIDE outer loop gốc (ray-casting 2D)
+        //    - Phải nằm OUTSIDE mọi inner loop (lỗ) gốc
+        // ════════════════════════════════════════════════════════════════════
+
+        private static List<(CurveLoop outer, List<CurveLoop> holes)> FilterPiecesInsideOriginal(
+            List<(CurveLoop outer, List<CurveLoop> holes)> pieces,
+            IList<CurveLoop> originalLoops)
+        {
+            if (originalLoops == null || originalLoops.Count == 0) return pieces;
+
+            // Loop đầu tiên = outer boundary gốc (diện tích lớn nhất / CCW khi nhìn từ trên)
+            // Các loop còn lại = lỗ gốc
+            CurveLoop originalOuter = originalLoops[0];
+            var originalHoles = originalLoops.Skip(1).ToList();
+
+            var result = new List<(CurveLoop outer, List<CurveLoop> holes)>();
+
+            foreach (var piece in pieces)
+            {
+                XYZ centroid = GetLoopCentroid(piece.outer);
+                if (centroid == null) continue;
+
+                // Kiểm tra centroid nằm trong outer boundary gốc
+                if (!IsPointInsideLoop(centroid, originalOuter)) continue;
+
+                // Kiểm tra centroid không nằm trong lỗ nào của sàn gốc
+                bool insideHole = originalHoles.Any(hole => IsPointInsideLoop(centroid, hole));
+                if (insideHole) continue;
+
+                result.Add(piece);
+            }
+
+            // Nếu lọc quá mạnh (không còn piece nào) → trả nguyên để tránh mất dữ liệu
+            return result.Count > 0 ? result : pieces;
+        }
+
+        /// <summary>
+        /// Tính centroid xấp xỉ của một CurveLoop bằng cách lấy trung bình
+        /// các điểm cuối của tất cả curves trong loop.
+        /// </summary>
+        private static XYZ GetLoopCentroid(CurveLoop loop)
+        {
+            if (loop == null) return null;
+            double x = 0, y = 0, z = 0;
+            int count = 0;
+
+            foreach (Curve c in loop)
+            {
+                XYZ p = c.GetEndPoint(0);
+                x += p.X; y += p.Y; z += p.Z;
+                count++;
+            }
+
+            if (count == 0) return null;
+            return new XYZ(x / count, y / count, z / count);
+        }
+
+        /// <summary>
+        /// Ray-casting 2D: kiểm tra điểm (X,Y) có nằm bên trong CurveLoop hay không.
+        /// Hỗ trợ cả Line và Arc segment.
+        /// Ray bắn theo hướng +X từ điểm test, đếm số lần cắt boundary.
+        /// Số lần cắt lẻ → bên trong.
+        /// </summary>
+        private static bool IsPointInsideLoop(XYZ point, CurveLoop loop)
+        {
+            if (loop == null) return false;
+
+            double px = point.X;
+            double py = point.Y;
+            int crossings = 0;
+
+            foreach (Curve seg in loop)
+            {
+                // Lấy sample points dọc theo curve để xấp xỉ arc bằng nhiều đoạn thẳng nhỏ
+                // Line → 2 điểm; Arc → chia nhỏ theo số tessellation
+                var pts = TessellateSegment(seg);
+
+                for (int i = 0; i < pts.Count - 1; i++)
+                {
+                    double x0 = pts[i].X, y0 = pts[i].Y;
+                    double x1 = pts[i + 1].X, y1 = pts[i + 1].Y;
+
+                    // Kiểm tra edge (x0,y0)→(x1,y1) cắt ray từ (px,py) theo hướng +X
+                    // Edge phải bắc qua py (một đầu trên, một đầu dưới)
+                    if ((y0 > py) == (y1 > py)) continue;
+
+                    // X giao điểm của edge với đường ngang y = py
+                    double xIntersect = x0 + (py - y0) * (x1 - x0) / (y1 - y0);
+
+                    // Chỉ đếm nếu giao điểm nằm bên phải (hướng +X của ray)
+                    if (px < xIntersect)
+                        crossings++;
+                }
+            }
+
+            return (crossings % 2) == 1;
+        }
+
+        /// <summary>
+        /// Tessellate curve thành list điểm (đủ dày cho arc).
+        /// Line → 2 điểm. Arc → tessellate theo Revit hoặc chia đều 16 đoạn.
+        /// </summary>
+        private static List<XYZ> TessellateSegment(Curve seg)
+        {
+            var pts = new List<XYZ>();
+
+            if (seg is Line)
+            {
+                pts.Add(seg.GetEndPoint(0));
+                pts.Add(seg.GetEndPoint(1));
+                return pts;
+            }
+
+            // Arc hoặc curve khác: tessellate
+            try
+            {
+                IList<XYZ> tessellated = seg.Tessellate();
+                if (tessellated != null && tessellated.Count >= 2)
+                    return tessellated.ToList();
+            }
+            catch { }
+
+            // Fallback: chia đều 16 đoạn theo normalized parameter
+            const int N = 16;
+            for (int i = 0; i <= N; i++)
+            {
+                double t = i / (double)N;
+                try { pts.Add(seg.Evaluate(t, true)); }
+                catch { }
+            }
+            return pts;
         }
 
         // ════════════════════════════════════════════════════════════════════
