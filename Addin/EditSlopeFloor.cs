@@ -301,19 +301,25 @@ namespace ALADIN
             SetParam(arrow, BuiltInParameter.SPECIFY_SLOPE_OR_OFFSET, snap.SpecifyValue);
             doc.Regenerate();
 
-            SetParam(arrow, BuiltInParameter.SLOPE_START_HEIGHT, snap.TailHeightOffset);
             var tailLvl = RemapLevel(doc, snap.TailLevelId, snap.TailLevelName);
             if (tailLvl != null) SetParam(arrow, BuiltInParameter.SLOPE_ARROW_LEVEL_START, tailLvl);
+            doc.Regenerate();
+
+            SetParam(arrow, BuiltInParameter.SLOPE_START_HEIGHT, snap.TailHeightOffset);
+            doc.Regenerate();
 
             if (snap.SpecifyValue == 0) // Slope
             {
                 SetParam(arrow, BuiltInParameter.ROOF_SLOPE, snap.SlopeValue);
             }
-            else // Height at Tail
+            else // Height at Tail / Head
             {
-                SetParam(arrow, BuiltInParameter.SLOPE_END_HEIGHT, snap.HeadHeightOffset);
                 var headLvl = RemapLevel(doc, snap.HeadLevelId, snap.HeadLevelName);
                 if (headLvl != null) SetParam(arrow, BuiltInParameter.SLOPE_ARROW_LEVEL_END, headLvl);
+                doc.Regenerate();
+
+                SetParam(arrow, BuiltInParameter.SLOPE_END_HEIGHT, snap.HeadHeightOffset);
+                doc.Regenerate();
             }
         }
 
