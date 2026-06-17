@@ -171,6 +171,14 @@ namespace ALADIN
 
                 new RibbonButtonInfo(
                     group: "Floor",
+                    name: "ALADIN.SplitFloorByLinesCommand",
+                    text: "Split Floor By Lines",
+                    commandClass: typeof(SplitFloorByLinesCommand).FullName,
+                    toolTip: "Slit Floor By Lines.",
+                    smallIcon: RibbonIcons.CountRebar16,
+                    largeIcon: RibbonIcons.CountRebar32),
+                    new RibbonButtonInfo(
+                    group: "Floor",
                     name: "ALADIN.EditSlopeFloor",
                     text: "Edit Slope Floor",
                     commandClass: typeof(SyncFloorSlopeCommand).FullName,
