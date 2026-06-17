@@ -9,20 +9,37 @@ using Autodesk.Revit.UI.Selection;
 namespace ALADIN
 {
     // ═══════════════════════════════════════════════════════════════════════════
-    //  SplitFloorByLinesCommand
+    //  SplitFloorByLinesCommand  (v3 — preserve original floor ID + slope arrow)
     //
     //  Workflow:
-    //    1. User pick 1 Floor
-    //    2. User pick nhiều DetailLine/ModelLine (Finish để xác nhận)
-    //    3. Gọi PolygonSplitter.Split() → danh sách (outerLoop, holes)
-    //    4. Delete sàn gốc, tạo lại tất cả pieces với đầy đủ params
-    //    5. Copy slope arrow sang tất cả pieces (nếu có)
+    //    1. Pick 1 Floor gốc
+    //    2. Pick các đường cắt (DetailLine / ModelLine)
+    //    3. Tính pieces từ PolygonSplitter
+    //
+    //  Nếu sàn gốc KHÔNG có slope arrow:
+    //    → Xóa sàn gốc, tạo mới toàn bộ pieces (logic cũ).
+    //
+    //  Nếu sàn gốc CÓ slope arrow:
+    //    A. Chọn 1 piece bất kỳ (piece[0]) để reshape sàn gốc qua SketchEditScope
+    //       → sàn gốc giữ nguyên ElementId và slope arrow.
+    //    B. Tạo mới các pieces còn lại (piece[1..N]) bằng Floor.Create().
+    //    C. Dùng SyncFloorSlopeCommand pattern (EditExistingArrow) để copy
+    //       slope arrow từ sàn gốc sang tất cả sàn mới.
+    //
+    //  Lý do giữ nguyên ID sàn gốc:
+    //    - Tags, dimensions, schedules tham chiếu đến ElementId của sàn gốc
+    //      → không mất liên kết.
+    //    - Slope arrow là dependent element của sketch, reshape sketch
+    //      không xóa arrow → arrow sống sót nguyên vẹn.
     // ═══════════════════════════════════════════════════════════════════════════
 
     [Transaction(TransactionMode.Manual)]
     [Regeneration(RegenerationOption.Manual)]
     public class SplitFloorByLinesCommand : IExternalCommand
     {
+        // 5 mm — dịch arrow endpoint ra khỏi boundary để Revit không báo lỗi
+        private const double ShiftDistanceFeet = 5.0 / 304.8;
+
         public Result Execute(ExternalCommandData commandData,
                               ref string message,
                               ElementSet elements)
@@ -44,16 +61,11 @@ namespace ALADIN
                         "Chọn sàn cần chia. ESC để hủy.");
                 }
                 catch (Autodesk.Revit.Exceptions.OperationCanceledException)
-                {
-                    return Result.Cancelled;
-                }
+                { return Result.Cancelled; }
 
                 var floor = doc.GetElement(floorRef) as Floor;
                 if (floor == null)
-                {
-                    message = "Phần tử được chọn không phải Floor.";
-                    return Result.Failed;
-                }
+                { message = "Phần tử được chọn không phải Floor."; return Result.Failed; }
 
                 // ── STEP 2: Pick cut lines ────────────────────────────────────
                 var cutCurves = new List<Curve>();
@@ -66,15 +78,12 @@ namespace ALADIN
 
                     foreach (var r in refs)
                     {
-                        var elem = doc.GetElement(r);
-                        Curve c = GetCurveFromElement(elem);
+                        Curve c = GetCurveFromElement(doc.GetElement(r));
                         if (c != null) cutCurves.Add(c);
                     }
                 }
                 catch (Autodesk.Revit.Exceptions.OperationCanceledException)
-                {
-                    return Result.Cancelled;
-                }
+                { return Result.Cancelled; }
 
                 if (cutCurves.Count == 0)
                 {
@@ -101,14 +110,8 @@ namespace ALADIN
                     pieces = PolygonSplitter.Split(floorLoops, cutCurves);
                 }
                 catch (Exception ex)
-                {
-                    message = "Lỗi khi chia sàn: " + ex.Message;
-                    return Result.Failed;
-                }
+                { message = "Lỗi khi chia sàn: " + ex.Message; return Result.Failed; }
 
-                // ── STEP 5b: Lọc chỉ giữ pieces nằm bên trong boundary gốc ──
-                // Loại bỏ các face "ma" tạo ra từ vùng khuyết của sàn (ví dụ:
-                // sàn hình L, đường cắt đi qua góc khuyết tạo thêm tam giác bên ngoài).
                 pieces = FilterPiecesInsideOriginal(pieces, floorLoops);
 
                 if (pieces.Count <= 1)
@@ -120,50 +123,20 @@ namespace ALADIN
                     return Result.Cancelled;
                 }
 
-                // ── STEP 6: Backup slope arrow & params trước khi xóa ────────
-                // Dùng lại logic FindSlopeArrowTTT từ SyncFloorSlopeCommand
-                SlopeArrowSnapshot slopeSnap = SnapshotSlopeArrow(floor, doc);
+                // ── STEP 6: Kiểm tra slope arrow ─────────────────────────────
+                bool hasSlopeArrow = FindSlopeArrow(floor, doc) != null;
                 FloorParamSnapshot paramSnap = BackupFloorParams(floor, doc);
 
-                // ── STEP 7: Transaction: xóa gốc + tạo pieces ────────────────
-                var newFloors = new List<Floor>();
-                using (var tx = new Transaction(doc, "Split Floor By Lines"))
+                if (!hasSlopeArrow)
                 {
-                    tx.Start();
-
-                    doc.Delete(floor.Id);
-
-                    foreach (var (outer, holes) in pieces)
-                    {
-                        var allLoops = new List<CurveLoop> { outer };
-                        allLoops.AddRange(holes);
-
-                        Floor newFloor = CreateFloor(doc, allLoops, paramSnap);
-                        if (newFloor != null)
-                        {
-                            newFloors.Add(newFloor);
-                            RestoreFloorParams(newFloor, paramSnap);
-                        }
-                    }
-
-                    tx.Commit();
+                    // ── PATH A: không có slope arrow → xóa + tạo mới toàn bộ ─
+                    return ExecuteSimpleSplit(doc, floor, pieces, paramSnap);
                 }
-
-                // ── STEP 8: Restore slope arrow (transaction riêng) ───────────
-                if (slopeSnap != null && newFloors.Count > 0)
+                else
                 {
-                    using (var tx2 = new Transaction(doc, "Restore Floor Slope Arrows"))
-                    {
-                        tx2.Start();
-                        foreach (var f in newFloors)
-                            RestoreSlopeArrow(f, slopeSnap, doc);
-                        tx2.Commit();
-                    }
+                    // ── PATH B: có slope arrow → giữ ID sàn gốc + copy arrow ─
+                    return ExecuteSplitWithSlopeArrow(doc, floor, pieces, paramSnap);
                 }
-
-                TaskDialog.Show("SplitFloor",
-                    string.Format("Đã chia sàn thành {0} phần thành công.", pieces.Count));
-                return Result.Succeeded;
             }
             catch (Exception ex)
             {
@@ -173,16 +146,493 @@ namespace ALADIN
         }
 
         // ════════════════════════════════════════════════════════════════════
-        //  Lọc pieces — chỉ giữ những piece có centroid nằm bên trong
-        //  outer boundary gốc của sàn (và ngoài các lỗ gốc).
+        //  PATH A: Split đơn giản — không có slope arrow
+        //  Xóa sàn gốc, tạo mới toàn bộ pieces.
+        //  Dùng TransactionGroup → toàn bộ undo 1 lần bằng Ctrl+Z.
+        // ════════════════════════════════════════════════════════════════════
+
+        private Result ExecuteSimpleSplit(
+            Document doc,
+            Floor floor,
+            List<(CurveLoop outer, List<CurveLoop> holes)> pieces,
+            FloorParamSnapshot paramSnap)
+        {
+            using (var tg = new TransactionGroup(doc, "Split Floor By Lines"))
+            {
+                tg.Start();
+
+                using (var tx = new Transaction(doc, "Split Floor By Lines"))
+                {
+                    tx.Start();
+                    doc.Delete(floor.Id);
+
+                    foreach (var (outer, holes) in pieces)
+                    {
+                        var allLoops = new List<CurveLoop> { outer };
+                        allLoops.AddRange(holes);
+                        Floor newFloor = CreateFloor(doc, allLoops, paramSnap);
+                        if (newFloor != null)
+                            RestoreFloorParams(newFloor, paramSnap);
+                    }
+
+                    tx.Commit();
+                }
+
+                tg.Assimilate(); // gộp tất cả tx bên trong thành 1 undo entry
+            }
+
+            TaskDialog.Show("SplitFloor",
+                $"Đã chia sàn thành {pieces.Count} phần thành công.");
+            return Result.Succeeded;
+        }
+
+        // ════════════════════════════════════════════════════════════════════
+        //  PATH B: Split có slope arrow — giữ nguyên ID sàn gốc
         //
-        //  Vấn đề: PolygonSplitter trả về toàn bộ face của planar arrangement,
-        //  bao gồm cả face "ma" nằm trong vùng khuyết của sàn L/U/T-shape
-        //  (vùng không phải sàn nhưng bị đường cắt tạo thành region kín).
+        //  Bước B1: Reshape sàn gốc (SketchEditScope) → piece[0]
+        //           Sàn gốc giữ nguyên ElementId, slope arrow sống sót.
+        //  Bước B2: Tạo mới piece[1..N] bằng Floor.Create() trong 1 tx.
+        //  Bước B3: Copy slope arrow từ sàn gốc sang các sàn mới.
         //
-        //  Giải pháp: tính centroid của mỗi piece rồi kiểm tra:
-        //    - Phải nằm INSIDE outer loop gốc (ray-casting 2D)
-        //    - Phải nằm OUTSIDE mọi inner loop (lỗ) gốc
+        //  TransactionGroup bọc toàn bộ B1+B2+B3 → Ctrl+Z undo 1 lần.
+        //  SketchEditScope tương thích với TransactionGroup (không cần
+        //  nằm trong Transaction — chỉ cần không lồng vào nhau).
+        // ════════════════════════════════════════════════════════════════════
+
+        private Result ExecuteSplitWithSlopeArrow(
+            Document doc,
+            Floor originalFloor,
+            List<(CurveLoop outer, List<CurveLoop> holes)> pieces,
+            FloorParamSnapshot paramSnap)
+        {
+            var piece0 = pieces[0];
+            var remainingPieces = pieces.Skip(1).ToList();
+
+            using (var tg = new TransactionGroup(doc, "Split Floor By Lines"))
+            {
+                tg.Start();
+
+                // ── B1: Reshape sàn gốc → piece[0] qua SketchEditScope ──────
+                try
+                {
+                    ReshapeFloorSketch(doc, originalFloor, piece0);
+                }
+                catch (Exception ex)
+                {
+                    tg.RollBack();
+                    TaskDialog.Show("SplitFloor — Lỗi reshape sàn gốc",
+                        $"Không thể reshape sàn gốc:\n{ex.Message}\n\n" +
+                        "Đã hủy toàn bộ. Sàn gốc không thay đổi.");
+                    return Result.Failed;
+                }
+
+                // ── B2: Tạo mới các pieces còn lại ──────────────────────────
+                var newFloors = new List<Floor>();
+                using (var tx = new Transaction(doc, "Create Split Floor Pieces"))
+                {
+                    tx.Start();
+                    foreach (var (outer, holes) in remainingPieces)
+                    {
+                        var allLoops = new List<CurveLoop> { outer };
+                        allLoops.AddRange(holes);
+                        Floor newFloor = CreateFloor(doc, allLoops, paramSnap);
+                        if (newFloor != null)
+                        {
+                            RestoreFloorParams(newFloor, paramSnap);
+                            newFloors.Add(newFloor);
+                        }
+                    }
+                    tx.Commit();
+                }
+
+                // ── B3: Copy slope arrow từ sàn gốc sang các sàn mới ────────
+                SlopeArrowSnapshot slopeSnap = SnapshotSlopeArrow(originalFloor, doc);
+
+                if (slopeSnap != null && newFloors.Count > 0)
+                {
+                    var arrowErrors = new List<string>();
+                    foreach (var f in newFloors)
+                    {
+                        try
+                        {
+                            // Recreate floor với slopeArrowLine để Revit tạo arrow hợp lệ
+                            Floor withArrow = RecreateFloorWithSlopeArrow(doc, f, paramSnap, slopeSnap);
+                            // Gọi 1 lần — SetArrowParams() bên trong đã tự set lại
+                            // SLOPE_END_HEIGHT lần 2 (chống Revit reset), nên không cần
+                            // gọi FixSlopeArrowParams 2 lần ở tầng ngoài (giảm 1 undo-entry/floor).
+                            FixSlopeArrowParams(doc, withArrow, slopeSnap);
+                        }
+                        catch (Exception ex)
+                        {
+                            arrowErrors.Add($"Floor {f.Id.IntegerValue}: {ex.Message}");
+                        }
+                    }
+
+                    if (arrowErrors.Count > 0)
+                    {
+                        tg.RollBack();
+                        TaskDialog.Show("SplitFloor — Lỗi copy slope arrow",
+                            "Không copy được slope arrow, đã hủy toàn bộ:\n" +
+                            string.Join("\n", arrowErrors));
+                        return Result.Failed;
+                    }
+                }
+
+                tg.Assimilate(); // gộp B1 + B2 + B3 thành 1 undo entry
+            }
+
+            TaskDialog.Show("SplitFloor",
+                $"Đã chia sàn thành {pieces.Count} phần thành công.\n" +
+                $"• Sàn gốc (ID {originalFloor.Id.IntegerValue}): giữ nguyên ID + slope arrow\n" +
+                $"• Sàn mới tạo: {remainingPieces.Count} sàn\n" +
+                "Ctrl+Z sẽ hoàn tác toàn bộ 1 lần.");
+            return Result.Succeeded;
+        }
+
+        // ════════════════════════════════════════════════════════════════════
+        //  ReshapeFloorSketch  — thay thế profile sàn gốc bằng piece[0]
+        //
+        //  Dùng SketchEditScope để edit sketch của sàn gốc:
+        //    1. Xóa tất cả curves hiện tại trong sketch profile
+        //    2. Vẽ lại curves của piece[0] (outer + holes)
+        //  Slope arrow là dependent element riêng biệt trong sketch →
+        //  KHÔNG bị xóa khi ta chỉ edit profile curves.
+        // ════════════════════════════════════════════════════════════════════
+
+        private static void ReshapeFloorSketch(
+            Document doc,
+            Floor floor,
+            (CurveLoop outer, List<CurveLoop> holes) piece)
+        {
+            Sketch sketch = GetFloorSketch(floor, doc);
+            if (sketch == null)
+                throw new InvalidOperationException(
+                    $"Không lấy được Sketch của Floor {floor.Id.IntegerValue}.");
+
+            var ses = new SketchEditScope(doc, "Reshape Floor Sketch");
+            try
+            {
+                ses.Start(sketch.Id);
+
+                using (var tx = new Transaction(doc, "Reshape Floor Profile"))
+                {
+                    tx.Start();
+
+                    // Xóa tất cả sketch curves hiện tại (chỉ profile, không phải arrow)
+                    DeleteSketchProfileCurves(doc, sketch);
+                    doc.Regenerate();
+
+                    // Vẽ lại outer loop
+                    DrawLoopInSketch(doc, sketch, piece.outer);
+
+                    // Vẽ lại holes (nếu có)
+                    foreach (var hole in piece.holes)
+                        DrawLoopInSketch(doc, sketch, hole);
+
+                    doc.Regenerate();
+                    tx.Commit();
+                }
+
+                ses.Commit(new NoAbortFailureHandler());
+            }
+            catch
+            {
+                try { ses.Cancel(); } catch { }
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Xóa các sketch curve thuộc profile (CurveArray trong sketch.Profile).
+        /// KHÔNG xóa slope arrow (ModelCurve có SPECIFY_SLOPE_OR_OFFSET).
+        /// </summary>
+        private static void DeleteSketchProfileCurves(Document doc, Sketch sketch)
+        {
+            // Lấy tất cả ModelCurve trong sketch qua GetDependentElements
+            var depIds = sketch.GetDependentElements(
+                new ElementClassFilter(typeof(CurveElement)));
+
+            var toDelete = new List<ElementId>();
+            foreach (var id in depIds)
+            {
+                var el = doc.GetElement(id) as ModelCurve;
+                if (el == null) continue;
+
+                // Bỏ qua slope arrow
+                bool isArrow =
+                    el.get_Parameter(BuiltInParameter.SPECIFY_SLOPE_OR_OFFSET) != null ||
+                    el.get_Parameter(BuiltInParameter.SLOPE_START_HEIGHT) != null;
+                if (isArrow) continue;
+
+                toDelete.Add(id);
+            }
+
+            foreach (var id in toDelete)
+            {
+                try { doc.Delete(id); } catch { }
+            }
+        }
+
+        /// <summary>
+        /// Vẽ một CurveLoop vào sketch bằng cách tạo ModelCurve trên sketch plane.
+        /// </summary>
+        private static void DrawLoopInSketch(Document doc, Sketch sketch, CurveLoop loop)
+        {
+            SketchPlane sp = sketch.SketchPlane;
+            foreach (Curve c in loop)
+            {
+                try
+                {
+                    doc.Create.NewModelCurve(c, sp);
+                }
+                catch { /* bỏ qua curve lỗi, tiếp tục */ }
+            }
+        }
+
+        // ════════════════════════════════════════════════════════════════════
+        //  RecreateFloorWithSlopeArrow  — tạo lại floor với slope arrow line
+        //
+        //  Floor mới (từ CreateFloor) không có slope arrow.
+        //  Cần xóa và tạo lại bằng Floor.Create() overload có slopeArrowLine.
+        //  Thực hiện trong 1 transaction riêng.
+        // ════════════════════════════════════════════════════════════════════
+
+        private static Floor RecreateFloorWithSlopeArrow(
+            Document doc,
+            Floor flatFloor,
+            FloorParamSnapshot paramSnap,
+            SlopeArrowSnapshot slopeSnap)
+        {
+            // Lấy loops của flat floor (vừa tạo ở B2)
+            IList<CurveLoop> loops = GetFloorProfileFromSketch(flatFloor, doc);
+            if (loops == null || loops.Count == 0)
+                throw new InvalidOperationException(
+                    $"Không lấy được profile của Floor {flatFloor.Id.IntegerValue}.");
+
+            // Chuẩn bị slope arrow line (flatten về Z=0 — relative to sketch plane)
+            XYZ tail = new XYZ(slopeSnap.TailPoint.X, slopeSnap.TailPoint.Y, 0);
+            XYZ head = new XYZ(slopeSnap.HeadPoint.X, slopeSnap.HeadPoint.Y, 0);
+            if (tail.DistanceTo(head) < 1e-9)
+                throw new InvalidOperationException("Slope arrow tail/head quá gần nhau.");
+
+            Line slopeArrowLine = Line.CreateBound(tail, head);
+
+            Floor newFloor;
+            using (var tx = new Transaction(doc, "Recreate Floor With Slope Arrow"))
+            {
+                tx.Start();
+                doc.Delete(flatFloor.Id);
+
+                newFloor = Floor.Create(doc, loops, paramSnap.FloorTypeId, paramSnap.LevelId,
+                                        paramSnap.IsStructural, slopeArrowLine, slopeSnap.SlopeValue);
+                if (newFloor != null)
+                    RestoreFloorParams(newFloor, paramSnap);
+
+                tx.Commit();
+            }
+
+            if (newFloor == null)
+                throw new InvalidOperationException("Floor.Create() trả về null.");
+
+            return newFloor;
+        }
+
+        // ════════════════════════════════════════════════════════════════════
+        //  FixSlopeArrowParams  — chỉnh params slope arrow qua SketchEditScope
+        //
+        //  Floor.Create() với slopeArrowLine tạo arrow đúng geometry + SlopeValue,
+        //  nhưng Level / HeightOffset / SpecifyMode cần set lại qua SketchEditScope.
+        // ════════════════════════════════════════════════════════════════════
+
+        private void FixSlopeArrowParams(Document doc, Floor floor, SlopeArrowSnapshot snap)
+        {
+            if (snap == null) return;
+
+            Sketch sketch = GetFloorSketch(floor, doc);
+            if (sketch == null)
+                throw new InvalidOperationException(
+                    $"Không lấy được Sketch của Floor {floor.Id.IntegerValue}.");
+
+            ModelCurve arrow = FindSlopeArrow(floor, doc);
+            if (arrow == null)
+                throw new InvalidOperationException(
+                    $"Không tìm thấy slope arrow trong Floor {floor.Id.IntegerValue}.");
+
+            IList<CurveLoop> boundaryLoops = GetFloorProfileFromSketch(floor, doc);
+            XYZ center = GetFloorCenterXY(floor);
+
+            var ses = new SketchEditScope(doc, "Fix Slope Arrow Params");
+            try
+            {
+                ses.Start(sketch.Id);
+
+                using (var tx = new Transaction(doc, "Set Slope Arrow Params"))
+                {
+                    tx.Start();
+
+                    // Dịch endpoint ra khỏi boundary nếu cần
+                    ShiftArrowEndpointsOffBoundary(doc, arrow, boundaryLoops, center);
+                    doc.Regenerate();
+
+                    // Set params theo đúng thứ tự
+                    SetArrowParams(doc, arrow, snap);
+
+                    tx.Commit();
+                }
+
+                ses.Commit(new NoAbortFailureHandler());
+            }
+            catch
+            {
+                try { ses.Cancel(); } catch { }
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Dịch endpoint của slope arrow ra khỏi boundary nếu đang nằm trên đó.
+        /// </summary>
+        private void ShiftArrowEndpointsOffBoundary(Document doc,
+                                                    ModelCurve arrow,
+                                                    IList<CurveLoop> boundaryLoops,
+                                                    XYZ center)
+        {
+            Line curLine = arrow.GeometryCurve as Line;
+            if (curLine == null) return;
+
+            XYZ tail = curLine.GetEndPoint(0);
+            XYZ head = curLine.GetEndPoint(1);
+            bool tailOnBnd = IsPointOnBoundary(tail, boundaryLoops);
+            bool headOnBnd = IsPointOnBoundary(head, boundaryLoops);
+            if (!tailOnBnd && !headOnBnd) return;
+
+            XYZ newTail = tail, newHead = head;
+            const int maxIter = 30;
+
+            if (tailOnBnd)
+            {
+                int g = 0;
+                while (IsPointOnBoundary(newTail, boundaryLoops) && g++ < maxIter)
+                    newTail = ShiftTowardCenter(newTail, center, ShiftDistanceFeet);
+            }
+            if (headOnBnd)
+            {
+                int g = 0;
+                while (IsPointOnBoundary(newHead, boundaryLoops) && g++ < maxIter)
+                    newHead = ShiftTowardCenter(newHead, center, ShiftDistanceFeet);
+            }
+
+            if (newTail.DistanceTo(newHead) < 1e-9) return;
+            SetArrowGeometry(arrow, Line.CreateBound(newTail, newHead));
+            doc.Regenerate();
+        }
+
+        // ════════════════════════════════════════════════════════════════════
+        //  SetArrowParams  — set Level / HeightOffset / SpecifyMode
+        //  Cùng logic với SyncFloorSlopeCommand.SetArrowParams
+        // ════════════════════════════════════════════════════════════════════
+
+        private static void SetArrowParams(Document doc, ModelCurve arrow, SlopeArrowSnapshot snap)
+        {
+            // SPECIFY_SLOPE_OR_OFFSET: 0 = Height at Tail (and Head), != 0 = Slope
+            SetBip(arrow, BuiltInParameter.SPECIFY_SLOPE_OR_OFFSET, snap.SpecifyValue);
+            doc.Regenerate();
+
+            var tailLvl = RemapLevel(doc, snap.TailLevelId, snap.TailLevelName);
+            if (tailLvl != null)
+                SetBip(arrow, BuiltInParameter.SLOPE_ARROW_LEVEL_START, tailLvl);
+            doc.Regenerate();
+
+            SetBip(arrow, BuiltInParameter.SLOPE_START_HEIGHT, snap.TailHeightOffset);
+            doc.Regenerate();
+
+            if (snap.SpecifyValue != 0) // Slope mode
+            {
+                SetBip(arrow, BuiltInParameter.ROOF_SLOPE, snap.SlopeValue);
+                doc.Regenerate();
+            }
+            else // Height at Tail (and Head) mode
+            {
+                var headLvl = RemapLevel(doc, snap.HeadLevelId, snap.HeadLevelName);
+                if (headLvl != null)
+                    SetBip(arrow, BuiltInParameter.SLOPE_ARROW_LEVEL_END, headLvl);
+                SetBip(arrow, BuiltInParameter.SLOPE_END_HEIGHT, snap.HeadHeightOffset);
+                doc.Regenerate();
+                // Set lại lần 2 — Revit đôi khi reset sau Regenerate đầu
+                SetBip(arrow, BuiltInParameter.SLOPE_END_HEIGHT, snap.HeadHeightOffset);
+                doc.Regenerate();
+            }
+        }
+
+        // ════════════════════════════════════════════════════════════════════
+        //  SnapshotSlopeArrow  — đọc đầy đủ thông tin slope arrow
+        // ════════════════════════════════════════════════════════════════════
+
+        private static SlopeArrowSnapshot SnapshotSlopeArrow(Floor floor, Document doc)
+        {
+            try
+            {
+                ModelCurve arrow = FindSlopeArrow(floor, doc);
+                if (arrow == null) return null;
+
+                Line line = arrow.GeometryCurve as Line;
+                if (line == null) return null;
+
+                var snap = new SlopeArrowSnapshot
+                {
+                    TailPoint = line.GetEndPoint(0),
+                    HeadPoint = line.GetEndPoint(1),
+                    SpecifyValue = arrow.get_Parameter(BuiltInParameter.SPECIFY_SLOPE_OR_OFFSET)?.AsInteger() ?? 0,
+                    TailHeightOffset = arrow.get_Parameter(BuiltInParameter.SLOPE_START_HEIGHT)?.AsDouble() ?? 0,
+                    HeadHeightOffset = arrow.get_Parameter(BuiltInParameter.SLOPE_END_HEIGHT)?.AsDouble() ?? 0,
+                    SlopeValue = arrow.get_Parameter(BuiltInParameter.ROOF_SLOPE)?.AsDouble() ?? 0,
+                };
+
+                var pTail = arrow.get_Parameter(BuiltInParameter.SLOPE_ARROW_LEVEL_START);
+                if (pTail?.AsElementId() is ElementId tid && tid != ElementId.InvalidElementId)
+                { snap.TailLevelId = tid; snap.TailLevelName = (doc.GetElement(tid) as Level)?.Name; }
+
+                var pHead = arrow.get_Parameter(BuiltInParameter.SLOPE_ARROW_LEVEL_END);
+                if (pHead?.AsElementId() is ElementId hid && hid != ElementId.InvalidElementId)
+                { snap.HeadLevelId = hid; snap.HeadLevelName = (doc.GetElement(hid) as Level)?.Name; }
+
+                return snap;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Tìm ModelCurve slope arrow — nhận diện qua SPECIFY_SLOPE_OR_OFFSET
+        /// hoặc SLOPE_START_HEIGHT (cùng pattern với SyncFloorSlopeCommand).
+        /// </summary>
+        private static ModelCurve FindSlopeArrow(Floor floor, Document doc)
+        {
+            IList<ElementId> depIds = floor.GetDependentElements(null);
+            ModelCurve result = null;
+            double bestScore = double.MinValue;
+
+            foreach (var id in depIds)
+            {
+                var el = doc.GetElement(id) as ModelCurve;
+                if (el == null) continue;
+
+                bool isArrow =
+                    el.get_Parameter(BuiltInParameter.SPECIFY_SLOPE_OR_OFFSET) != null ||
+                    el.get_Parameter(BuiltInParameter.SLOPE_START_HEIGHT) != null;
+                if (!isArrow) continue;
+
+                double score = 0;
+                try { score = el.GeometryCurve?.Length ?? 0; } catch { }
+                if (el.get_Parameter(BuiltInParameter.SLOPE_START_HEIGHT) != null) score += 1_000_000.0;
+
+                if (score > bestScore) { bestScore = score; result = el; }
+            }
+
+            return result;
+        }
+
+        // ════════════════════════════════════════════════════════════════════
+        //  Lọc pieces — chỉ giữ những piece có centroid nằm bên trong boundary gốc
         // ════════════════════════════════════════════════════════════════════
 
         private static List<(CurveLoop outer, List<CurveLoop> holes)> FilterPiecesInsideOriginal(
@@ -191,153 +641,99 @@ namespace ALADIN
         {
             if (originalLoops == null || originalLoops.Count == 0) return pieces;
 
-            // Loop đầu tiên = outer boundary gốc (diện tích lớn nhất / CCW khi nhìn từ trên)
-            // Các loop còn lại = lỗ gốc
             CurveLoop originalOuter = originalLoops[0];
             var originalHoles = originalLoops.Skip(1).ToList();
 
             var result = new List<(CurveLoop outer, List<CurveLoop> holes)>();
-
             foreach (var piece in pieces)
             {
                 XYZ centroid = GetLoopCentroid(piece.outer);
                 if (centroid == null) continue;
-
-                // Kiểm tra centroid nằm trong outer boundary gốc
                 if (!IsPointInsideLoop(centroid, originalOuter)) continue;
-
-                // Kiểm tra centroid không nằm trong lỗ nào của sàn gốc
-                bool insideHole = originalHoles.Any(hole => IsPointInsideLoop(centroid, hole));
-                if (insideHole) continue;
-
+                if (originalHoles.Any(h => IsPointInsideLoop(centroid, h))) continue;
                 result.Add(piece);
             }
 
-            // Nếu lọc quá mạnh (không còn piece nào) → trả nguyên để tránh mất dữ liệu
             return result.Count > 0 ? result : pieces;
         }
 
-        /// <summary>
-        /// Tính centroid xấp xỉ của một CurveLoop bằng cách lấy trung bình
-        /// các điểm cuối của tất cả curves trong loop.
-        /// </summary>
         private static XYZ GetLoopCentroid(CurveLoop loop)
         {
             if (loop == null) return null;
             double x = 0, y = 0, z = 0;
             int count = 0;
-
             foreach (Curve c in loop)
             {
                 XYZ p = c.GetEndPoint(0);
                 x += p.X; y += p.Y; z += p.Z;
                 count++;
             }
-
-            if (count == 0) return null;
-            return new XYZ(x / count, y / count, z / count);
+            return count == 0 ? null : new XYZ(x / count, y / count, z / count);
         }
 
-        /// <summary>
-        /// Ray-casting 2D: kiểm tra điểm (X,Y) có nằm bên trong CurveLoop hay không.
-        /// Hỗ trợ cả Line và Arc segment.
-        /// Ray bắn theo hướng +X từ điểm test, đếm số lần cắt boundary.
-        /// Số lần cắt lẻ → bên trong.
-        /// </summary>
         private static bool IsPointInsideLoop(XYZ point, CurveLoop loop)
         {
             if (loop == null) return false;
-
-            double px = point.X;
-            double py = point.Y;
+            double px = point.X, py = point.Y;
             int crossings = 0;
 
             foreach (Curve seg in loop)
             {
-                // Lấy sample points dọc theo curve để xấp xỉ arc bằng nhiều đoạn thẳng nhỏ
-                // Line → 2 điểm; Arc → chia nhỏ theo số tessellation
                 var pts = TessellateSegment(seg);
-
                 for (int i = 0; i < pts.Count - 1; i++)
                 {
                     double x0 = pts[i].X, y0 = pts[i].Y;
                     double x1 = pts[i + 1].X, y1 = pts[i + 1].Y;
-
-                    // Kiểm tra edge (x0,y0)→(x1,y1) cắt ray từ (px,py) theo hướng +X
-                    // Edge phải bắc qua py (một đầu trên, một đầu dưới)
                     if ((y0 > py) == (y1 > py)) continue;
-
-                    // X giao điểm của edge với đường ngang y = py
                     double xIntersect = x0 + (py - y0) * (x1 - x0) / (y1 - y0);
-
-                    // Chỉ đếm nếu giao điểm nằm bên phải (hướng +X của ray)
-                    if (px < xIntersect)
-                        crossings++;
+                    if (px < xIntersect) crossings++;
                 }
             }
-
             return (crossings % 2) == 1;
         }
 
-        /// <summary>
-        /// Tessellate curve thành list điểm (đủ dày cho arc).
-        /// Line → 2 điểm. Arc → tessellate theo Revit hoặc chia đều 16 đoạn.
-        /// </summary>
         private static List<XYZ> TessellateSegment(Curve seg)
         {
-            var pts = new List<XYZ>();
-
             if (seg is Line)
-            {
-                pts.Add(seg.GetEndPoint(0));
-                pts.Add(seg.GetEndPoint(1));
-                return pts;
-            }
+                return new List<XYZ> { seg.GetEndPoint(0), seg.GetEndPoint(1) };
 
-            // Arc hoặc curve khác: tessellate
             try
             {
-                IList<XYZ> tessellated = seg.Tessellate();
-                if (tessellated != null && tessellated.Count >= 2)
-                    return tessellated.ToList();
+                var t = seg.Tessellate();
+                if (t != null && t.Count >= 2) return t.ToList();
             }
             catch { }
 
-            // Fallback: chia đều 16 đoạn theo normalized parameter
+            var pts = new List<XYZ>();
             const int N = 16;
             for (int i = 0; i <= N; i++)
             {
-                double t = i / (double)N;
-                try { pts.Add(seg.Evaluate(t, true)); }
-                catch { }
+                try { pts.Add(seg.Evaluate(i / (double)N, true)); } catch { }
             }
             return pts;
         }
 
         // ════════════════════════════════════════════════════════════════════
-        //  Lấy profile sàn từ Sketch
+        //  Lấy profile sàn từ Sketch (hoặc fallback geometry)
         // ════════════════════════════════════════════════════════════════════
 
         private static IList<CurveLoop> GetFloorProfileFromSketch(Floor floor, Document doc)
         {
-            // Cách 1: Tìm Sketch con của floor qua GetDependentElements
             try
             {
-                var depIds = floor.GetDependentElements(
-                    new ElementClassFilter(typeof(Sketch)));
+                var depIds = floor.GetDependentElements(new ElementClassFilter(typeof(Sketch)));
                 foreach (ElementId id in depIds)
                 {
-                    var sketch = doc.GetElement(id) as Sketch;
-                    if (sketch != null)
+                    var sk = doc.GetElement(id) as Sketch;
+                    if (sk != null)
                     {
-                        var loops = SketchToLoops(sketch);
-                        if (loops != null && loops.Count > 0) return loops;
+                        var loops = SketchToLoops(sk);
+                        if (loops?.Count > 0) return loops;
                     }
                 }
             }
             catch { }
 
-            // Cách 2: Dùng floor.SketchId (Revit 2022+) qua reflection để tránh lỗi compile trên Revit cũ
             try
             {
                 var prop = typeof(Floor).GetProperty("SketchId",
@@ -347,18 +743,17 @@ namespace ALADIN
                     var skId = prop.GetValue(floor) as ElementId;
                     if (skId != null && skId != ElementId.InvalidElementId)
                     {
-                        var sketch = doc.GetElement(skId) as Sketch;
-                        if (sketch != null)
+                        var sk = doc.GetElement(skId) as Sketch;
+                        if (sk != null)
                         {
-                            var loops = SketchToLoops(sketch);
-                            if (loops != null && loops.Count > 0) return loops;
+                            var loops = SketchToLoops(sk);
+                            if (loops?.Count > 0) return loops;
                         }
                     }
                 }
             }
             catch { }
 
-            // Cách 3: Fallback từ solid geometry (top face)
             return GetProfileFromTopFace(floor);
         }
 
@@ -387,13 +782,10 @@ namespace ALADIN
             {
                 var solid = obj as Solid;
                 if (solid == null || solid.Volume <= 0) continue;
-
                 foreach (Face f in solid.Faces)
                 {
                     var pf = f as PlanarFace;
-                    if (pf == null) continue;
-                    if (!pf.FaceNormal.IsAlmostEqualTo(XYZ.BasisZ)) continue;
-
+                    if (pf == null || !pf.FaceNormal.IsAlmostEqualTo(XYZ.BasisZ)) continue;
                     XYZ pt = pf.Evaluate(pf.GetBoundingBox().Min);
                     if (pt.Z > maxZ) { maxZ = pt.Z; topFace = pf; }
                 }
@@ -405,16 +797,14 @@ namespace ALADIN
         }
 
         // ════════════════════════════════════════════════════════════════════
-        //  Tạo Floor mới
+        //  Tạo Floor mới (không có slope arrow)
         // ════════════════════════════════════════════════════════════════════
 
-        private static Floor CreateFloor(Document doc,
-                                         List<CurveLoop> loops,
-                                         FloorParamSnapshot p)
+        private static Floor CreateFloor(Document doc, List<CurveLoop> loops, FloorParamSnapshot p)
         {
             if (loops == null || loops.Count == 0) return null;
 
-            // Revit 2022+ API: Floor.Create(doc, IList<CurveLoop>, typeId, levelId)
+            // Revit 2022+ API
             try
             {
                 return Floor.Create(doc, loops, p.FloorTypeId, p.LevelId,
@@ -422,7 +812,7 @@ namespace ALADIN
             }
             catch { }
 
-            // Fallback Revit 2021-: NewFloor + NewOpening cho holes
+            // Fallback Revit 2021-
             try
             {
                 var outerArr = new CurveArray();
@@ -480,8 +870,7 @@ namespace ALADIN
 
             foreach (Parameter param in floor.Parameters)
             {
-                if (param.IsReadOnly) continue;
-                if (param.StorageType == StorageType.None) continue;
+                if (param.IsReadOnly || param.StorageType == StorageType.None) continue;
 
                 var entry = new ParamEntry { StorageType = param.StorageType };
                 try { entry.Value = GetParamValue(param); } catch { continue; }
@@ -495,11 +884,7 @@ namespace ALADIN
                 }
                 else
                 {
-                    try
-                    {
-                        entry.SharedGuid = param.GUID;
-                        entry.IsShared = true;
-                    }
+                    try { entry.SharedGuid = param.GUID; entry.IsShared = true; }
                     catch { continue; }
                 }
                 snap.Params.Add(entry);
@@ -511,8 +896,7 @@ namespace ALADIN
         private static void RestoreFloorParams(Floor floor, FloorParamSnapshot snap)
         {
             var offsetP = floor.get_Parameter(BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM);
-            if (offsetP != null && !offsetP.IsReadOnly)
-                offsetP.Set(snap.HeightOffset);
+            if (offsetP != null && !offsetP.IsReadOnly) offsetP.Set(snap.HeightOffset);
 
             foreach (var entry in snap.Params)
             {
@@ -521,7 +905,6 @@ namespace ALADIN
                     Parameter p = entry.IsShared
                         ? floor.get_Parameter(entry.SharedGuid)
                         : floor.get_Parameter(entry.BuiltIn);
-
                     if (p == null || p.IsReadOnly) continue;
                     SetParamValue(p, entry.Value);
                 }
@@ -553,184 +936,74 @@ namespace ALADIN
             }
         }
 
-        private static double GetBipDouble(Element e, BuiltInParameter bip)
-            => e.get_Parameter(bip)?.AsDouble() ?? 0.0;
-
-        private static int GetBipInt(Element e, BuiltInParameter bip)
-            => e.get_Parameter(bip)?.AsInteger() ?? 0;
-
         // ════════════════════════════════════════════════════════════════════
-        //  Slope Arrow — dùng lại logic từ SyncFloorSlopeCommand
-        //
-        //  FindSlopeArrow: tìm qua GetDependentElements rồi kiểm tra
-        //  SPECIFY_SLOPE_OR_OFFSET / SLOPE_START_HEIGHT (cùng pattern
-        //  với FindSlopeArrowTTT đã hoạt động trong SyncFloorSlopeCommand).
-        //
-        //  KHÔNG dùng:
-        //    - Category.BuiltInCategory  (property không tồn tại)
-        //    - OST_RoofSlopeArrows / OST_FloorSlopeArrows (không tồn tại)
-        //    - SLOPE_SPECIFY_TYPE  → đúng là SPECIFY_SLOPE_OR_OFFSET
-        //    - SKETCH_ID BIP       → không tồn tại, dùng GetDependentElements
+        //  Helpers — Geometry
         // ════════════════════════════════════════════════════════════════════
 
-        // Dùng lại SlopeArrowSnapshot đã khai báo trong SyncFloorSlopeCommand.cs
-        // (cùng namespace ALADIN, nên không cần khai báo lại).
-
-        private static SlopeArrowSnapshot SnapshotSlopeArrow(Floor floor, Document doc)
+        private static bool IsPointOnBoundary(XYZ point, IList<CurveLoop> loops)
         {
-            try
-            {
-                ModelCurve arrow = FindSlopeArrow(floor, doc);
-                if (arrow == null) return null;
+            const double tol = 1.0 / 304.8;
+            XYZ pFlat = new XYZ(point.X, point.Y, 0);
 
-                Line line = arrow.GeometryCurve as Line;
-                if (line == null) return null;
-
-                var snap = new SlopeArrowSnapshot
+            foreach (CurveLoop loop in loops)
+                foreach (Curve curve in loop)
                 {
-                    TailPoint = line.GetEndPoint(0),
-                    HeadPoint = line.GetEndPoint(1),
-                    // SPECIFY_SLOPE_OR_OFFSET: 0 = Height at Tail (and Head), != 0 = Slope
-                    SpecifyValue = arrow.get_Parameter(BuiltInParameter.SPECIFY_SLOPE_OR_OFFSET)
-                                           ?.AsInteger() ?? 0,
-                    TailHeightOffset = arrow.get_Parameter(BuiltInParameter.SLOPE_START_HEIGHT)
-                                            ?.AsDouble() ?? 0,
-                    HeadHeightOffset = arrow.get_Parameter(BuiltInParameter.SLOPE_END_HEIGHT)
-                                            ?.AsDouble() ?? 0,
-                    SlopeValue = arrow.get_Parameter(BuiltInParameter.ROOF_SLOPE)
-                                           ?.AsDouble() ?? 0,
-                };
-
-                var pTail = arrow.get_Parameter(BuiltInParameter.SLOPE_ARROW_LEVEL_START);
-                if (pTail?.AsElementId() is ElementId tid
-                    && tid != ElementId.InvalidElementId)
-                {
-                    snap.TailLevelId = tid;
-                    snap.TailLevelName = (doc.GetElement(tid) as Level)?.Name;
+                    try
+                    {
+                        var res = curve.Project(pFlat);
+                        if (res != null && res.Distance < tol) return true;
+                    }
+                    catch { }
+                    XYZ p0 = new XYZ(curve.GetEndPoint(0).X, curve.GetEndPoint(0).Y, 0);
+                    XYZ p1 = new XYZ(curve.GetEndPoint(1).X, curve.GetEndPoint(1).Y, 0);
+                    if (pFlat.DistanceTo(p0) < tol || pFlat.DistanceTo(p1) < tol) return true;
                 }
-
-                var pHead = arrow.get_Parameter(BuiltInParameter.SLOPE_ARROW_LEVEL_END);
-                if (pHead?.AsElementId() is ElementId hid
-                    && hid != ElementId.InvalidElementId)
-                {
-                    snap.HeadLevelId = hid;
-                    snap.HeadLevelName = (doc.GetElement(hid) as Level)?.Name;
-                }
-
-                return snap;
-            }
-            catch { return null; }
+            return false;
         }
 
-        /// <summary>
-        /// Tìm ModelCurve slope arrow của floor — giống FindSlopeArrowTTT
-        /// trong SyncFloorSlopeCommand: duyệt GetDependentElements, lọc ModelCurve
-        /// có SPECIFY_SLOPE_OR_OFFSET hoặc SLOPE_START_HEIGHT.
-        /// </summary>
-        private static ModelCurve FindSlopeArrow(Floor floor, Document doc)
+        private static XYZ ShiftTowardCenter(XYZ point, XYZ center, double distance)
         {
-            IList<ElementId> depIds = floor.GetDependentElements(null);
-            ModelCurve result = null;
-            double bestScore = double.MinValue;
-
-            foreach (var id in depIds)
-            {
-                var el = doc.GetElement(id) as ModelCurve;
-                if (el == null) continue;
-
-                // Nhận diện slope arrow qua parameters đặc trưng
-                bool isArrow =
-                    el.get_Parameter(BuiltInParameter.SPECIFY_SLOPE_OR_OFFSET) != null ||
-                    el.get_Parameter(BuiltInParameter.SLOPE_START_HEIGHT) != null;
-
-                if (!isArrow) continue;
-
-                double score = 0;
-                try { score = el.GeometryCurve?.Length ?? 0; } catch { }
-                if (el.get_Parameter(BuiltInParameter.SLOPE_START_HEIGHT) != null)
-                    score += 1_000_000.0;
-
-                if (score > bestScore) { bestScore = score; result = el; }
-            }
-
-            return result;
+            XYZ dir = new XYZ(center.X - point.X, center.Y - point.Y, 0);
+            double len = dir.GetLength();
+            if (len < 1e-9) return point;
+            dir = dir.Normalize();
+            return new XYZ(point.X + dir.X * distance, point.Y + dir.Y * distance, point.Z);
         }
 
-        private static void RestoreSlopeArrow(Floor floor,
-                                              SlopeArrowSnapshot snap,
-                                              Document doc)
+        private static XYZ GetFloorCenterXY(Floor floor)
         {
-            if (snap?.TailPoint == null || snap.HeadPoint == null) return;
+            BoundingBoxXYZ bbox = floor.get_BoundingBox(null);
+            return bbox != null
+                ? new XYZ((bbox.Min.X + bbox.Max.X) / 2.0,
+                           (bbox.Min.Y + bbox.Max.Y) / 2.0,
+                           bbox.Min.Z)
+                : XYZ.Zero;
+        }
 
-            try
-            {
-                // Lấy sketch của floor mới
-                Sketch sketch = GetFloorSketch(floor, doc);
-                if (sketch == null) return;
-
-                double z = sketch.SketchPlane.GetPlane().Origin.Z;
-                var tailPt = new XYZ(snap.TailPoint.X, snap.TailPoint.Y, z);
-                var headPt = new XYZ(snap.HeadPoint.X, snap.HeadPoint.Y, z);
-
-                if (tailPt.DistanceTo(headPt) < 1e-9) return;
-
-                var arrowLine = Line.CreateBound(tailPt, headPt);
-
-                // Tạo ModelCurve trong sketch plane của floor — Revit sẽ nhận
-                // đây là slope arrow khi được assign vào đúng sketch của floor.
-                var newArrow = doc.Create.NewModelCurve(arrowLine, sketch.SketchPlane);
-                if (newArrow == null) return;
-
-                // Set params theo đúng thứ tự như SyncFloorSlopeCommand.SetArrowParams
-                SetBip(newArrow, BuiltInParameter.SPECIFY_SLOPE_OR_OFFSET, snap.SpecifyValue);
-                doc.Regenerate();
-
-                if (snap.TailLevelId != null && snap.TailLevelId != ElementId.InvalidElementId)
-                    SetBip(newArrow, BuiltInParameter.SLOPE_ARROW_LEVEL_START, snap.TailLevelId);
-                doc.Regenerate();
-
-                SetBip(newArrow, BuiltInParameter.SLOPE_START_HEIGHT, snap.TailHeightOffset);
-                doc.Regenerate();
-
-                if (snap.SpecifyValue != 0) // Slope mode
-                {
-                    SetBip(newArrow, BuiltInParameter.ROOF_SLOPE, snap.SlopeValue);
-                }
-                else // Height at Tail & Head mode
-                {
-                    if (snap.HeadLevelId != null && snap.HeadLevelId != ElementId.InvalidElementId)
-                        SetBip(newArrow, BuiltInParameter.SLOPE_ARROW_LEVEL_END, snap.HeadLevelId);
-                    SetBip(newArrow, BuiltInParameter.SLOPE_END_HEIGHT, snap.HeadHeightOffset);
-                    doc.Regenerate();
-                    // Set lại lần 2 vì Revit có thể reset sau Regenerate đầu tiên
-                    SetBip(newArrow, BuiltInParameter.SLOPE_END_HEIGHT, snap.HeadHeightOffset);
-                }
-            }
-            catch { /* Slope arrow restore thất bại — không crash toàn bộ command */ }
+        private static void SetArrowGeometry(ModelCurve arrow, Line line)
+        {
+            LocationCurve loc = arrow.Location as LocationCurve;
+            if (loc != null) { try { loc.Curve = line; return; } catch { } }
+            arrow.SetGeometryCurve(line, false);
         }
 
         // ════════════════════════════════════════════════════════════════════
-        //  Helper: lấy Sketch của Floor
+        //  Helpers — Sketch
         // ════════════════════════════════════════════════════════════════════
 
         private static Sketch GetFloorSketch(Floor floor, Document doc)
         {
-            // Ưu tiên GetDependentElements (hoạt động mọi version)
             try
             {
-                var depIds = floor.GetDependentElements(
-                    new ElementClassFilter(typeof(Sketch)));
-                if (depIds?.Count > 0)
-                    return doc.GetElement(depIds[0]) as Sketch;
+                var depIds = floor.GetDependentElements(new ElementClassFilter(typeof(Sketch)));
+                if (depIds?.Count > 0) return doc.GetElement(depIds[0]) as Sketch;
             }
             catch { }
 
-            // Fallback: SketchId property qua reflection (Revit 2022+)
             try
             {
                 var prop = typeof(Floor).GetProperty("SketchId",
-                    System.Reflection.BindingFlags.Public |
-                    System.Reflection.BindingFlags.Instance);
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
                 if (prop != null)
                 {
                     var skId = prop.GetValue(floor) as ElementId;
@@ -744,26 +1017,35 @@ namespace ALADIN
         }
 
         // ════════════════════════════════════════════════════════════════════
-        //  SetBip overloads (tránh ambiguous với SyncFloorSlopeCommand.SetParam)
+        //  Helpers — Level / BIP
         // ════════════════════════════════════════════════════════════════════
 
-        private static void SetBip(Element el, BuiltInParameter bip, double value)
+        private static ElementId RemapLevel(Document doc, ElementId id, string name)
         {
-            var p = el.get_Parameter(bip);
-            if (p != null && !p.IsReadOnly) p.Set(value);
+            if (id != null && id != ElementId.InvalidElementId && doc.GetElement(id) is Level)
+                return id;
+            if (!string.IsNullOrEmpty(name))
+                return new FilteredElementCollector(doc).OfClass(typeof(Level))
+                    .Cast<Level>().FirstOrDefault(l => l.Name == name)?.Id;
+            return null;
         }
 
+        private static double GetBipDouble(Element e, BuiltInParameter bip)
+            => e.get_Parameter(bip)?.AsDouble() ?? 0.0;
+
+        private static int GetBipInt(Element e, BuiltInParameter bip)
+            => e.get_Parameter(bip)?.AsInteger() ?? 0;
+
+        private static void SetBip(Element el, BuiltInParameter bip, double value)
+        { var p = el.get_Parameter(bip); if (p != null && !p.IsReadOnly) p.Set(value); }
+
         private static void SetBip(Element el, BuiltInParameter bip, int value)
-        {
-            var p = el.get_Parameter(bip);
-            if (p != null && !p.IsReadOnly) p.Set(value);
-        }
+        { var p = el.get_Parameter(bip); if (p != null && !p.IsReadOnly) p.Set(value); }
 
         private static void SetBip(Element el, BuiltInParameter bip, ElementId value)
         {
             if (value == null || value == ElementId.InvalidElementId) return;
-            var p = el.get_Parameter(bip);
-            if (p != null && !p.IsReadOnly) p.Set(value);
+            var p = el.get_Parameter(bip); if (p != null && !p.IsReadOnly) p.Set(value);
         }
 
         // ════════════════════════════════════════════════════════════════════
@@ -773,37 +1055,28 @@ namespace ALADIN
         private static double GetFloorElevation(Floor floor, Document doc)
         {
             var level = doc.GetElement(floor.LevelId) as Level;
-            double lvlZ = level?.Elevation ?? 0;
-            double off = GetBipDouble(floor, BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM);
-            return lvlZ + off;
+            return (level?.Elevation ?? 0) + GetBipDouble(floor, BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM);
         }
 
         private static Curve FlattenCurveToZ(Curve c, double z)
         {
-            XYZ p0 = c.GetEndPoint(0);
-            XYZ p1 = c.GetEndPoint(1);
-            XYZ f0 = new XYZ(p0.X, p0.Y, z);
-            XYZ f1 = new XYZ(p1.X, p1.Y, z);
+            XYZ p0 = c.GetEndPoint(0), p1 = c.GetEndPoint(1);
+            XYZ f0 = new XYZ(p0.X, p0.Y, z), f1 = new XYZ(p1.X, p1.Y, z);
 
-            if (c is Line)
-                return Line.CreateBound(f0, f1);
+            if (c is Line) return Line.CreateBound(f0, f1);
 
             if (c is Arc arc)
             {
                 XYZ mid = arc.Evaluate(0.5, true);
                 XYZ fm = new XYZ(mid.X, mid.Y, z);
-                try { return Arc.Create(f0, f1, fm); }
-                catch { return Line.CreateBound(f0, f1); }
+                try { return Arc.Create(f0, f1, fm); } catch { }
             }
 
             return Line.CreateBound(f0, f1);
         }
 
         private static Curve GetCurveFromElement(Element elem)
-        {
-            if (elem is CurveElement ce) return ce.GeometryCurve;
-            return null;
-        }
+            => (elem as CurveElement)?.GeometryCurve;
     }
 
     // ════════════════════════════════════════════════════════════════════════
@@ -818,9 +1091,7 @@ namespace ALADIN
 
     public class SplitLineSelectionFilter : ISelectionFilter
     {
-        public bool AllowElement(Element elem)
-            => elem is DetailCurve || elem is ModelCurve;
-
+        public bool AllowElement(Element elem) => elem is DetailCurve || elem is ModelCurve;
         public bool AllowReference(Reference r, XYZ pt) => false;
     }
 }
