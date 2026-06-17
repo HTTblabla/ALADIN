@@ -67,23 +67,79 @@ namespace ALADIN
                 if (floor == null)
                 { message = "Phần tử được chọn không phải Floor."; return Result.Failed; }
 
-                // ── STEP 2: Pick cut lines ────────────────────────────────────
+                // ── STEP 2: Pick cut lines — chọn cách nhập đường cắt ────────
+                //
+                //  Cách A: Pick DetailLine/ModelLine có sẵn (nhiều đường, Finish để xong)
+                //  Cách B: Click 2 điểm trên màn hình → tạo 1 line thẳng duy nhất
                 var cutCurves = new List<Curve>();
-                try
-                {
-                    var refs = sel.PickObjects(
-                        ObjectType.Element,
-                        new SplitLineSelectionFilter(),
-                        "Chọn các DetailLine/ModelLine để cắt sàn. Finish để xác nhận.");
 
-                    foreach (var r in refs)
+                var methodDialog = new TaskDialog("SplitFloor — Chọn cách cắt")
+                {
+                    MainInstruction = "Chọn phương pháp xác định đường cắt:",
+                    CommonButtons = TaskDialogCommonButtons.Cancel,
+                    DefaultButton = TaskDialogResult.Cancel,
+                };
+                methodDialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink1,
+                    "Pick đường có sẵn", "Chọn các DetailLine/ModelLine đã vẽ trong model.");
+                methodDialog.AddCommandLink(TaskDialogCommandLinkId.CommandLink2,
+                    "Click 2 điểm", "Click 2 điểm trên màn hình để tạo 1 đường cắt thẳng.");
+
+                TaskDialogResult cutMethod = methodDialog.Show();
+
+                if (cutMethod == TaskDialogResult.Cancel)
+                    return Result.Cancelled;
+
+                if (cutMethod == TaskDialogResult.CommandLink1)
+                {
+                    // ── Cách A: Pick DetailLine/ModelLine có sẵn ─────────────
+                    try
                     {
-                        Curve c = GetCurveFromElement(doc.GetElement(r));
-                        if (c != null) cutCurves.Add(c);
+                        var refs = sel.PickObjects(
+                            ObjectType.Element,
+                            new SplitLineSelectionFilter(),
+                            "Chọn các DetailLine/ModelLine để cắt sàn. Finish để xác nhận.");
+
+                        foreach (var r in refs)
+                        {
+                            Curve c = GetCurveFromElement(doc.GetElement(r));
+                            if (c != null) cutCurves.Add(c);
+                        }
                     }
+                    catch (Autodesk.Revit.Exceptions.OperationCanceledException)
+                    { return Result.Cancelled; }
                 }
-                catch (Autodesk.Revit.Exceptions.OperationCanceledException)
-                { return Result.Cancelled; }
+                else if (cutMethod == TaskDialogResult.CommandLink2)
+                {
+                    // ── Cách B: Click 2 điểm → 1 line thẳng duy nhất ─────────
+                    try
+                    {
+                        XYZ p1 = sel.PickPoint(
+                            ObjectSnapTypes.Endpoints | ObjectSnapTypes.Intersections |
+                            ObjectSnapTypes.Midpoints | ObjectSnapTypes.Perpendicular |
+                            ObjectSnapTypes.Nearest,
+                            "Click điểm đầu của đường cắt. ESC để hủy.");
+
+                        XYZ p2 = sel.PickPoint(
+                            ObjectSnapTypes.Endpoints | ObjectSnapTypes.Intersections |
+                            ObjectSnapTypes.Midpoints | ObjectSnapTypes.Perpendicular |
+                            ObjectSnapTypes.Nearest,
+                            "Click điểm cuối của đường cắt.");
+
+                        if (p1.DistanceTo(p2) < 1e-9)
+                        {
+                            TaskDialog.Show("SplitFloor", "2 điểm quá gần nhau, không tạo được đường cắt.");
+                            return Result.Cancelled;
+                        }
+
+                        cutCurves.Add(Line.CreateBound(p1, p2));
+                    }
+                    catch (Autodesk.Revit.Exceptions.OperationCanceledException)
+                    { return Result.Cancelled; }
+                }
+                else
+                {
+                    return Result.Cancelled;
+                }
 
                 if (cutCurves.Count == 0)
                 {
