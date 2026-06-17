@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using Autodesk.Revit.Attributes;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
@@ -9,28 +10,38 @@ using Autodesk.Revit.UI.Selection;
 namespace ALADIN
 {
     // ═══════════════════════════════════════════════════════════════════════════
-    //  SplitFloorByLinesCommand  (v3 — preserve original floor ID + slope arrow)
+    //  SplitFloorByLinesCommand  (v4 — multi-floor + click-2-point cut)
     //
     //  Workflow:
-    //    1. Pick 1 Floor gốc
-    //    2. Pick các đường cắt (DetailLine / ModelLine)
-    //    3. Tính pieces từ PolygonSplitter
+    //    1. Pick NHIỀU Floor (Ctrl+click, Finish để xác nhận)
+    //    2. Chọn cách xác định đường cắt — dùng CHUNG cho mọi floor đã chọn:
+    //         A. Pick DetailLine/ModelLine có sẵn (nhiều đường)
+    //         B. Click 2 điểm trên màn hình → 1 line thẳng duy nhất
+    //    3. Với MỖI floor: tính profile riêng, flatten cut curves theo Z
+    //       riêng của floor đó, chạy PolygonSplitter → pieces.
+    //       Floor nào không cắt được (0 hoặc 1 piece, lỗi splitter, sketch
+    //       không hợp lệ...) → bị BỎ QUA, ghi vào danh sách lỗi, KHÔNG dừng
+    //       toàn bộ batch — tiếp tục xử lý các floor còn lại.
     //
-    //  Nếu sàn gốc KHÔNG có slope arrow:
-    //    → Xóa sàn gốc, tạo mới toàn bộ pieces (logic cũ).
-    //
-    //  Nếu sàn gốc CÓ slope arrow:
-    //    A. Chọn 1 piece bất kỳ (piece[0]) để reshape sàn gốc qua SketchEditScope
-    //       → sàn gốc giữ nguyên ElementId và slope arrow.
-    //    B. Tạo mới các pieces còn lại (piece[1..N]) bằng Floor.Create().
-    //    C. Dùng SyncFloorSlopeCommand pattern (EditExistingArrow) để copy
-    //       slope arrow từ sàn gốc sang tất cả sàn mới.
+    //  Với mỗi floor cắt được:
+    //    Nếu sàn gốc KHÔNG có slope arrow:
+    //      → Xóa sàn gốc, tạo mới toàn bộ pieces (PATH A).
+    //    Nếu sàn gốc CÓ slope arrow:
+    //      A. Chọn 1 piece bất kỳ (piece[0]) để reshape sàn gốc qua SketchEditScope
+    //         → sàn gốc giữ nguyên ElementId và slope arrow.
+    //      B. Tạo mới các pieces còn lại (piece[1..N]) bằng Floor.Create().
+    //      C. Copy slope arrow từ sàn gốc sang tất cả sàn mới (PATH B).
     //
     //  Lý do giữ nguyên ID sàn gốc:
     //    - Tags, dimensions, schedules tham chiếu đến ElementId của sàn gốc
     //      → không mất liên kết.
     //    - Slope arrow là dependent element của sketch, reshape sketch
     //      không xóa arrow → arrow sống sót nguyên vẹn.
+    //
+    //  Undo: toàn bộ batch (mọi floor) nằm trong 1 TransactionGroup duy nhất.
+    //  PATH A luôn gộp 100% vào 1 bước Ctrl+Z. PATH B vẫn tách thành nhiều
+    //  bước do SketchEditScope không thể gộp vào TransactionGroup — đây là
+    //  giới hạn cứng của Revit API, không tránh được khi cần giữ ElementId.
     // ═══════════════════════════════════════════════════════════════════════════
 
     [Transaction(TransactionMode.Manual)]
@@ -51,21 +62,25 @@ namespace ALADIN
 
             try
             {
-                // ── STEP 1: Pick floor ───────────────────────────────────────
-                Reference floorRef;
+                // ── STEP 1: Pick nhiều floor ──────────────────────────────────
+                IList<Reference> floorRefs;
                 try
                 {
-                    floorRef = sel.PickObject(
+                    floorRefs = sel.PickObjects(
                         ObjectType.Element,
                         new SplitFloorSelectionFilter(),
-                        "Chọn sàn cần chia. ESC để hủy.");
+                        "Chọn các sàn cần chia (giữ Ctrl để chọn nhiều). Finish để xác nhận.");
                 }
                 catch (Autodesk.Revit.Exceptions.OperationCanceledException)
                 { return Result.Cancelled; }
 
-                var floor = doc.GetElement(floorRef) as Floor;
-                if (floor == null)
-                { message = "Phần tử được chọn không phải Floor."; return Result.Failed; }
+                var floors = floorRefs
+                    .Select(r => doc.GetElement(r) as Floor)
+                    .Where(f => f != null)
+                    .ToList();
+
+                if (floors.Count == 0)
+                { message = "Không có sàn hợp lệ được chọn."; return Result.Failed; }
 
                 // ── STEP 2: Pick cut lines — chọn cách nhập đường cắt ────────
                 //
@@ -147,52 +162,104 @@ namespace ALADIN
                     return Result.Cancelled;
                 }
 
-                // ── STEP 3: Lấy profile sàn gốc ─────────────────────────────
-                IList<CurveLoop> floorLoops = GetFloorProfileFromSketch(floor, doc);
-                if (floorLoops == null || floorLoops.Count == 0)
+                // ── STEP 3-6: Xử lý từng floor — bỏ qua floor lỗi, tiếp tục floor khác ──
+                //
+                //  Đường cắt (cutCurves) dùng CHUNG cho tất cả floor, nhưng phải
+                //  flatten riêng theo Z của từng floor (floor có thể ở level/offset khác nhau).
+                //  Toàn bộ các floor nằm trong 1 TransactionGroup duy nhất → Ctrl+Z
+                //  gộp tối đa có thể (PATH A của mọi floor luôn gộp 100% vào 1 bước;
+                //  PATH B vẫn tách theo từng SketchEditScope như giới hạn đã biết).
+                var succeeded = new List<string>();   // "Floor 12345: 3 pieces"
+                var skipped = new List<string>();   // "Floor 12345: <lý do>"
+
+                using (var tgAll = new TransactionGroup(doc, "Split Floors By Lines"))
                 {
-                    message = "Không lấy được profile của sàn. Hãy đảm bảo sàn có Sketch hợp lệ.";
-                    return Result.Failed;
+                    tgAll.Start();
+
+                    foreach (var floor in floors)
+                    {
+                        string floorTag = $"Floor {floor.Id.IntegerValue}";
+                        try
+                        {
+                            // ── STEP 3: Lấy profile sàn ──────────────────────
+                            IList<CurveLoop> floorLoops = GetFloorProfileFromSketch(floor, doc);
+                            if (floorLoops == null || floorLoops.Count == 0)
+                            {
+                                skipped.Add($"{floorTag}: không lấy được profile (Sketch không hợp lệ).");
+                                continue;
+                            }
+
+                            // ── STEP 4: Flatten cut curves về Z của floor này ──
+                            double floorZ = GetFloorElevation(floor, doc);
+                            var flatCutCurves = cutCurves
+                                .Select(c => FlattenCurveToZ(c, floorZ))
+                                .ToList();
+
+                            // ── STEP 5: Chạy PolygonSplitter ─────────────────
+                            List<(CurveLoop outer, List<CurveLoop> holes)> pieces;
+                            try
+                            {
+                                pieces = PolygonSplitter.Split(floorLoops, flatCutCurves);
+                            }
+                            catch (Exception ex)
+                            {
+                                skipped.Add($"{floorTag}: lỗi PolygonSplitter — {ex.Message}");
+                                continue;
+                            }
+
+                            pieces = FilterPiecesInsideOriginal(pieces, floorLoops);
+
+                            if (pieces.Count <= 1)
+                            {
+                                skipped.Add(pieces.Count == 0
+                                    ? $"{floorTag}: không tạo được piece nào (đường cắt không cắt qua sàn này)."
+                                    : $"{floorTag}: chỉ tạo được 1 piece (đường cắt không chia sàn này).");
+                                continue;
+                            }
+
+                            // ── STEP 6: Kiểm tra slope arrow + thực hiện split ─
+                            bool hasSlopeArrow = FindSlopeArrow(floor, doc) != null;
+                            FloorParamSnapshot paramSnap = BackupFloorParams(floor, doc);
+
+                            if (!hasSlopeArrow)
+                                ExecuteSimpleSplit(doc, floor, pieces, paramSnap);
+                            else
+                                ExecuteSplitWithSlopeArrow(doc, floor, pieces, paramSnap);
+
+                            succeeded.Add($"{floorTag}: chia thành {pieces.Count} phần"
+                                + (hasSlopeArrow ? " (giữ ID + slope arrow)" : ""));
+                        }
+                        catch (Exception ex)
+                        {
+                            skipped.Add($"{floorTag}: lỗi không xác định — {ex.Message}");
+                        }
+                    }
+
+                    if (succeeded.Count > 0)
+                        tgAll.Assimilate();
+                    else
+                        tgAll.RollBack();
                 }
 
-                // ── STEP 4: Flatten cut curves về Z của sàn ──────────────────
-                double floorZ = GetFloorElevation(floor, doc);
-                cutCurves = cutCurves.Select(c => FlattenCurveToZ(c, floorZ)).ToList();
-
-                // ── STEP 5: Chạy PolygonSplitter ─────────────────────────────
-                List<(CurveLoop outer, List<CurveLoop> holes)> pieces;
-                try
+                // ── Báo cáo tổng kết ──────────────────────────────────────────
+                var summary = new StringBuilder();
+                summary.AppendLine($"Hoàn tất: {succeeded.Count}/{floors.Count} sàn chia thành công.");
+                if (succeeded.Count > 0)
                 {
-                    pieces = PolygonSplitter.Split(floorLoops, cutCurves);
+                    summary.AppendLine();
+                    summary.AppendLine("✅ Thành công:");
+                    foreach (var s in succeeded) summary.AppendLine("  • " + s);
                 }
-                catch (Exception ex)
-                { message = "Lỗi khi chia sàn: " + ex.Message; return Result.Failed; }
-
-                pieces = FilterPiecesInsideOriginal(pieces, floorLoops);
-
-                if (pieces.Count <= 1)
+                if (skipped.Count > 0)
                 {
-                    TaskDialog.Show("SplitFloor",
-                        pieces.Count == 0
-                            ? "Không tạo được piece nào. Kiểm tra lại đường cắt."
-                            : "Chỉ tạo được 1 piece — đường cắt không chia sàn thành nhiều phần.");
-                    return Result.Cancelled;
+                    summary.AppendLine();
+                    summary.AppendLine("⚠ Bỏ qua / lỗi:");
+                    foreach (var s in skipped) summary.AppendLine("  • " + s);
                 }
 
-                // ── STEP 6: Kiểm tra slope arrow ─────────────────────────────
-                bool hasSlopeArrow = FindSlopeArrow(floor, doc) != null;
-                FloorParamSnapshot paramSnap = BackupFloorParams(floor, doc);
+                TaskDialog.Show("SplitFloor — Kết quả", summary.ToString());
 
-                if (!hasSlopeArrow)
-                {
-                    // ── PATH A: không có slope arrow → xóa + tạo mới toàn bộ ─
-                    return ExecuteSimpleSplit(doc, floor, pieces, paramSnap);
-                }
-                else
-                {
-                    // ── PATH B: có slope arrow → giữ ID sàn gốc + copy arrow ─
-                    return ExecuteSplitWithSlopeArrow(doc, floor, pieces, paramSnap);
-                }
+                return succeeded.Count > 0 ? Result.Succeeded : Result.Failed;
             }
             catch (Exception ex)
             {
@@ -204,42 +271,32 @@ namespace ALADIN
         // ════════════════════════════════════════════════════════════════════
         //  PATH A: Split đơn giản — không có slope arrow
         //  Xóa sàn gốc, tạo mới toàn bộ pieces.
-        //  Dùng TransactionGroup → toàn bộ undo 1 lần bằng Ctrl+Z.
+        //  KHÔNG tự mở TransactionGroup — caller (Execute) đã bọc 1 TransactionGroup
+        //  chung cho tất cả floor để Ctrl+Z gộp tối đa.
         // ════════════════════════════════════════════════════════════════════
 
-        private Result ExecuteSimpleSplit(
+        private void ExecuteSimpleSplit(
             Document doc,
             Floor floor,
             List<(CurveLoop outer, List<CurveLoop> holes)> pieces,
             FloorParamSnapshot paramSnap)
         {
-            using (var tg = new TransactionGroup(doc, "Split Floor By Lines"))
+            using (var tx = new Transaction(doc, "Split Floor By Lines"))
             {
-                tg.Start();
+                tx.Start();
+                doc.Delete(floor.Id);
 
-                using (var tx = new Transaction(doc, "Split Floor By Lines"))
+                foreach (var (outer, holes) in pieces)
                 {
-                    tx.Start();
-                    doc.Delete(floor.Id);
-
-                    foreach (var (outer, holes) in pieces)
-                    {
-                        var allLoops = new List<CurveLoop> { outer };
-                        allLoops.AddRange(holes);
-                        Floor newFloor = CreateFloor(doc, allLoops, paramSnap);
-                        if (newFloor != null)
-                            RestoreFloorParams(newFloor, paramSnap);
-                    }
-
-                    tx.Commit();
+                    var allLoops = new List<CurveLoop> { outer };
+                    allLoops.AddRange(holes);
+                    Floor newFloor = CreateFloor(doc, allLoops, paramSnap);
+                    if (newFloor != null)
+                        RestoreFloorParams(newFloor, paramSnap);
                 }
 
-                tg.Assimilate(); // gộp tất cả tx bên trong thành 1 undo entry
+                tx.Commit();
             }
-
-            TaskDialog.Show("SplitFloor",
-                $"Đã chia sàn thành {pieces.Count} phần thành công.");
-            return Result.Succeeded;
         }
 
         // ════════════════════════════════════════════════════════════════════
@@ -250,12 +307,13 @@ namespace ALADIN
         //  Bước B2: Tạo mới piece[1..N] bằng Floor.Create() trong 1 tx.
         //  Bước B3: Copy slope arrow từ sàn gốc sang các sàn mới.
         //
-        //  TransactionGroup bọc toàn bộ B1+B2+B3 → Ctrl+Z undo 1 lần.
-        //  SketchEditScope tương thích với TransactionGroup (không cần
-        //  nằm trong Transaction — chỉ cần không lồng vào nhau).
+        //  KHÔNG tự mở TransactionGroup — caller (Execute) đã bọc 1 TransactionGroup
+        //  chung cho tất cả floor. Lỗi ở đây được throw ra ngoài để caller
+        //  ghi vào danh sách "skipped" và tiếp tục floor khác (không rollback
+        //  toàn bộ batch chỉ vì 1 floor lỗi).
         // ════════════════════════════════════════════════════════════════════
 
-        private Result ExecuteSplitWithSlopeArrow(
+        private void ExecuteSplitWithSlopeArrow(
             Document doc,
             Floor originalFloor,
             List<(CurveLoop outer, List<CurveLoop> holes)> pieces,
@@ -264,85 +322,57 @@ namespace ALADIN
             var piece0 = pieces[0];
             var remainingPieces = pieces.Skip(1).ToList();
 
-            using (var tg = new TransactionGroup(doc, "Split Floor By Lines"))
+            // ── B1: Reshape sàn gốc → piece[0] qua SketchEditScope ──────────
+            // Nếu lỗi ở đây, ném ra ngoài nguyên vẹn — sàn gốc coi như chưa
+            // bị động tới (ReshapeFloorSketch tự rollback SketchEditScope nội bộ).
+            ReshapeFloorSketch(doc, originalFloor, piece0);
+
+            // ── B2: Tạo mới các pieces còn lại ──────────────────────────────
+            var newFloors = new List<Floor>();
+            using (var tx = new Transaction(doc, "Create Split Floor Pieces"))
             {
-                tg.Start();
-
-                // ── B1: Reshape sàn gốc → piece[0] qua SketchEditScope ──────
-                try
+                tx.Start();
+                foreach (var (outer, holes) in remainingPieces)
                 {
-                    ReshapeFloorSketch(doc, originalFloor, piece0);
-                }
-                catch (Exception ex)
-                {
-                    tg.RollBack();
-                    TaskDialog.Show("SplitFloor — Lỗi reshape sàn gốc",
-                        $"Không thể reshape sàn gốc:\n{ex.Message}\n\n" +
-                        "Đã hủy toàn bộ. Sàn gốc không thay đổi.");
-                    return Result.Failed;
-                }
-
-                // ── B2: Tạo mới các pieces còn lại ──────────────────────────
-                var newFloors = new List<Floor>();
-                using (var tx = new Transaction(doc, "Create Split Floor Pieces"))
-                {
-                    tx.Start();
-                    foreach (var (outer, holes) in remainingPieces)
+                    var allLoops = new List<CurveLoop> { outer };
+                    allLoops.AddRange(holes);
+                    Floor newFloor = CreateFloor(doc, allLoops, paramSnap);
+                    if (newFloor != null)
                     {
-                        var allLoops = new List<CurveLoop> { outer };
-                        allLoops.AddRange(holes);
-                        Floor newFloor = CreateFloor(doc, allLoops, paramSnap);
-                        if (newFloor != null)
-                        {
-                            RestoreFloorParams(newFloor, paramSnap);
-                            newFloors.Add(newFloor);
-                        }
-                    }
-                    tx.Commit();
-                }
-
-                // ── B3: Copy slope arrow từ sàn gốc sang các sàn mới ────────
-                SlopeArrowSnapshot slopeSnap = SnapshotSlopeArrow(originalFloor, doc);
-
-                if (slopeSnap != null && newFloors.Count > 0)
-                {
-                    var arrowErrors = new List<string>();
-                    foreach (var f in newFloors)
-                    {
-                        try
-                        {
-                            // Recreate floor với slopeArrowLine để Revit tạo arrow hợp lệ
-                            Floor withArrow = RecreateFloorWithSlopeArrow(doc, f, paramSnap, slopeSnap);
-                            // Gọi 1 lần — SetArrowParams() bên trong đã tự set lại
-                            // SLOPE_END_HEIGHT lần 2 (chống Revit reset), nên không cần
-                            // gọi FixSlopeArrowParams 2 lần ở tầng ngoài (giảm 1 undo-entry/floor).
-                            FixSlopeArrowParams(doc, withArrow, slopeSnap);
-                        }
-                        catch (Exception ex)
-                        {
-                            arrowErrors.Add($"Floor {f.Id.IntegerValue}: {ex.Message}");
-                        }
-                    }
-
-                    if (arrowErrors.Count > 0)
-                    {
-                        tg.RollBack();
-                        TaskDialog.Show("SplitFloor — Lỗi copy slope arrow",
-                            "Không copy được slope arrow, đã hủy toàn bộ:\n" +
-                            string.Join("\n", arrowErrors));
-                        return Result.Failed;
+                        RestoreFloorParams(newFloor, paramSnap);
+                        newFloors.Add(newFloor);
                     }
                 }
-
-                tg.Assimilate(); // gộp B1 + B2 + B3 thành 1 undo entry
+                tx.Commit();
             }
 
-            TaskDialog.Show("SplitFloor",
-                $"Đã chia sàn thành {pieces.Count} phần thành công.\n" +
-                $"• Sàn gốc (ID {originalFloor.Id.IntegerValue}): giữ nguyên ID + slope arrow\n" +
-                $"• Sàn mới tạo: {remainingPieces.Count} sàn\n" +
-                "Ctrl+Z sẽ hoàn tác toàn bộ 1 lần.");
-            return Result.Succeeded;
+            // ── B3: Copy slope arrow từ sàn gốc sang các sàn mới ────────────
+            SlopeArrowSnapshot slopeSnap = SnapshotSlopeArrow(originalFloor, doc);
+
+            if (slopeSnap != null && newFloors.Count > 0)
+            {
+                var arrowErrors = new List<string>();
+                foreach (var f in newFloors)
+                {
+                    try
+                    {
+                        // Recreate floor với slopeArrowLine để Revit tạo arrow hợp lệ
+                        Floor withArrow = RecreateFloorWithSlopeArrow(doc, f, paramSnap, slopeSnap);
+                        // Gọi 1 lần — SetArrowParams() bên trong đã tự set lại
+                        // SLOPE_END_HEIGHT lần 2 (chống Revit reset).
+                        FixSlopeArrowParams(doc, withArrow, slopeSnap);
+                    }
+                    catch (Exception ex)
+                    {
+                        arrowErrors.Add($"Floor {f.Id.IntegerValue}: {ex.Message}");
+                    }
+                }
+
+                if (arrowErrors.Count > 0)
+                    throw new InvalidOperationException(
+                        "Không copy được slope arrow sang một số piece: " +
+                        string.Join("; ", arrowErrors));
+            }
         }
 
         // ════════════════════════════════════════════════════════════════════
