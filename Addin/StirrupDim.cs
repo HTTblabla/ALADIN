@@ -21,7 +21,10 @@ namespace ALADIN
 
             try
             {
-                // 0. Pick group
+                // 0. TaskDialog báo bước pick group
+                TaskDialog.Show("ALADIN – Dim Thép Đai",
+                    "Bước 1: Pick Group chứa thép đai cần dim.");
+
                 Reference grpRef;
                 try
                 {
@@ -92,13 +95,29 @@ namespace ALADIN
 
                 infos.Sort((a, b) => a.AxisPos.CompareTo(b.AxisPos));
 
+                // Gom các đai cùng vị trí (đai 2-4 nhánh) → chỉ giữ 1 đại diện
+                // Tránh trường hợp 2 nhánh đai gần nhau bị dim thành 2 điểm riêng
+                const double posTolFt = 5.0 / 304.8; // 5mm
+                var grouped = new List<StirrupInfo>();
+                foreach (var info in infos)
+                {
+                    if (grouped.Count > 0 &&
+                        Math.Abs(info.AxisPos - grouped.Last().AxisPos) < posTolFt)
+                        continue; // bỏ qua nhánh kế, giữ đại diện đầu tiên
+                    grouped.Add(info);
+                }
+                infos = grouped;
+
                 if (infos.Count < 2)
                 {
                     TaskDialog.Show("Lỗi", $"Chỉ lấy được {infos.Count} ref hợp lệ.");
                     return Result.Failed;
                 }
 
-                // 3. Pick cột – Esc để xong
+                // 3. TaskDialog báo bước pick cột
+                TaskDialog.Show("ALADIN – Dim Thép Đai",
+                    "Bước 2: Pick các CỘT liên quan (Esc để xong).");
+
                 var pickedCols = new List<FamilyInstance>();
                 while (true)
                 {
@@ -109,6 +128,24 @@ namespace ALADIN
                             $"Pick cột ({pickedCols.Count} đã chọn) – Esc để xong");
                         var col = doc.GetElement(r.ElementId) as FamilyInstance;
                         if (col != null) pickedCols.Add(col);
+                    }
+                    catch (Autodesk.Revit.Exceptions.OperationCanceledException) { break; }
+                }
+
+                // 3b. TaskDialog báo bước pick dầm
+                TaskDialog.Show("ALADIN – Dim Thép Đai",
+                    "Bước 3: Pick các DẦM vuông góc liên quan (Esc để xong, hoặc Esc ngay nếu không có).");
+
+                var pickedBeams = new List<FamilyInstance>();
+                while (true)
+                {
+                    try
+                    {
+                        var r = uidoc.Selection.PickObject(ObjectType.Element,
+                            new StructuralFramingSelectionFilter(),
+                            $"Pick dầm ({pickedBeams.Count} đã chọn) – Esc để xong");
+                        var beam = doc.GetElement(r.ElementId) as FamilyInstance;
+                        if (beam != null) pickedBeams.Add(beam);
                     }
                     catch (Autodesk.Revit.Exceptions.OperationCanceledException) { break; }
                 }
@@ -145,14 +182,8 @@ namespace ALADIN
                     }
                 }
 
-                // Dầm vuông góc trong view – lấy ref Front + Back
-                var beams = new FilteredElementCollector(doc, view.Id)
-                    .OfCategory(BuiltInCategory.OST_StructuralFraming)
-                    .WhereElementIsNotElementType()
-                    .Cast<FamilyInstance>()
-                    .ToList();
-
-                foreach (var beam in beams)
+                // Dầm vuông góc – lấy ref Front + Back
+                foreach (var beam in pickedBeams)
                 {
                     BoundingBoxXYZ bb = beam.get_BoundingBox(null);
                     if (bb == null) continue;
@@ -170,13 +201,11 @@ namespace ALADIN
 
                         foreach (var rf in refList)
                         {
-                            // Ước lượng vị trí ref plane từ BBox theo beamDir
                             Transform tf = beam.GetTransform();
                             XYZ yDir = tf.BasisY.Normalize();
                             double minPos = Math.Min(bb.Min.DotProduct(beamDir), bb.Max.DotProduct(beamDir));
                             double maxPos = Math.Max(bb.Min.DotProduct(beamDir), bb.Max.DotProduct(beamDir));
 
-                            // Front thường là -Y, Back là +Y của family
                             double pos = refType == FamilyInstanceReferenceType.Front
                                 ? (yDir.DotProduct(beamDir) < 0 ? maxPos : minPos)
                                 : (yDir.DotProduct(beamDir) < 0 ? minPos : maxPos);
@@ -332,7 +361,7 @@ namespace ALADIN
             return 0;
         }
 
-        // ── Lấy ref face cột ──────────────────────────────────────────────────────
+        // ── Lấy ref face cột / dầm ───────────────────────────────────────────────
         private (double pos, Reference rf) GetFaceRef(FamilyInstance elem, XYZ beamDir, bool lookForMax)
         {
             if (elem == null) return (0, null);
@@ -432,6 +461,13 @@ namespace ALADIN
         public bool AllowElement(Element elem)
             => elem.Category?.Id.IntegerValue == (int)BuiltInCategory.OST_StructuralColumns;
         public bool AllowReference(Reference reference, XYZ position) => false;
+    }
+
+    public class StructuralFramingSelectionFilter : ISelectionFilter
+    {
+        public bool AllowElement(Element elem)
+            => elem.Category?.Id.IntegerValue == (int)BuiltInCategory.OST_StructuralFraming;
+        public bool AllowReference(Reference r, XYZ p) => false;
     }
 
     public class StirrupInfo
