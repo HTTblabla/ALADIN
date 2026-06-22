@@ -1,0 +1,17 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Attach to Revit 2025",
+            "type": "coreclr",
+            "request": "attach",
+            "processName": "Revit.exe"
+        },
+        {
+            "name": "Attach to Revit 2022-2024",
+            "type": "clr",
+            "request": "attach",
+            "processName": "Revit.exe"
+        }
+    ]
+}

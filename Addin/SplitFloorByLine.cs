@@ -898,7 +898,8 @@ namespace ALADIN
             }
             catch { }
 
-            // Fallback Revit 2021-
+            // Fallback Revit 2021- (NewFloor đã bị bỏ khỏi API từ Revit 2023)
+#if REVIT2022
             try
             {
                 var outerArr = new CurveArray();
@@ -920,6 +921,9 @@ namespace ALADIN
                 return newFloor;
             }
             catch { return null; }
+#else
+            return null;
+#endif
         }
 
         // ════════════════════════════════════════════════════════════════════

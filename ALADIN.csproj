@@ -27,11 +27,8 @@
     <RevitYear Condition="'$(RevitYear)' == ''">2025</RevitYear>
     <TargetFramework Condition="'$(RevitYear)' == '2025'">net8.0-windows</TargetFramework>
     <TargetFramework Condition="'$(RevitYear)' != '2025'">net48</TargetFramework>
-    <BaseOutputPath>bin\$(Configuration)\$(RevitYear)\</BaseOutputPath>
-    <BaseOutputPath Condition="'$(Configuration)' == 'Debug2022'">D:\HTT\TIN_ADDIN\_debug\2022\</BaseOutputPath>
-    <BaseOutputPath Condition="'$(Configuration)' == 'Release2022'">D:\HTT\TIN_ADDIN\_debug\2022-release\</BaseOutputPath>
-    <BaseOutputPath Condition="'$(Configuration)' == 'Debug2025'">D:\HTT\TIN_ADDIN\_debug\2025\</BaseOutputPath>
-    <BaseOutputPath Condition="'$(Configuration)' == 'Release2025'">D:\HTT\TIN_ADDIN\_debug\2025-release\</BaseOutputPath>
+    <OutputPath Condition="$(Configuration.StartsWith('Debug'))">D:\HTT\TIN_ADDIN\_debug\$(RevitYear)\</OutputPath>
+    <OutputPath Condition="$(Configuration.StartsWith('Release'))">D:\HTT\TIN_ADDIN\_debug\$(RevitYear)-release\</OutputPath>
     <DefineConstants>$(DefineConstants);REVIT$(RevitYear)</DefineConstants>
     <GenerateRuntimeConfigurationFiles Condition="'$(TargetFramework)' == 'net8.0-windows'">true</GenerateRuntimeConfigurationFiles>
     <RevitInstallDir>C:\Program Files\Autodesk\Revit $(RevitYear)</RevitInstallDir>

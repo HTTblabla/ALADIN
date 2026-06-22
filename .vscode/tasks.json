@@ -1,0 +1,56 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "build (chọn cấu hình)",
+            "command": "dotnet",
+            "type": "process",
+            "args": [
+                "build",
+                "${workspaceFolder}/ALADIN.csproj",
+                "-c",
+                "${input:configuration}",
+                "-p:Platform=x64",
+                "/property:GenerateFullPaths=true",
+                "/consoleloggerparameters:NoSummary;ForceNoAlign"
+            ],
+            "problemMatcher": "$msCompile",
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
+        },
+        {
+            "label": "clean (chọn cấu hình)",
+            "command": "dotnet",
+            "type": "process",
+            "args": [
+                "clean",
+                "${workspaceFolder}/ALADIN.csproj",
+                "-c",
+                "${input:configuration}",
+                "-p:Platform=x64"
+            ],
+            "problemMatcher": "$msCompile",
+            "group": "build"
+        }
+    ],
+    "inputs": [
+        {
+            "id": "configuration",
+            "type": "pickString",
+            "description": "Chọn phiên bản Revit để build:",
+            "default": "Debug2025",
+            "options": [
+                "Debug2025",
+                "Debug2024",
+                "Debug2023",
+                "Debug2022",
+                "Release2025",
+                "Release2024",
+                "Release2023",
+                "Release2022"
+            ]
+        }
+    ]
+}

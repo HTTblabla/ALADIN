@@ -169,7 +169,7 @@ namespace ALADIN
             foreach (Parameter p in hookType.Parameters)
             {
                 if (p.StorageType == StorageType.Double
-                    && p.Definition.ParameterType == ParameterType.Length
+                    && p.Definition.GetDataType() == SpecTypeId.Length
                     && p.AsDouble() > 0)
                     return p.AsDouble();
             }

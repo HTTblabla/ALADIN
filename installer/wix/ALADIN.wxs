@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Bo cai dat MSI cho add-in ALADIN (cai theo USER, khong can Admin).
+  Cac bien $(var.HaveYYYY) / $(var.PayloadYYYY) duoc Build-Msi.ps1 truyen vao:
+    -d HaveYYYY=0|1        : nam do co DLL trong payload hay khong
+    -d PayloadYYYY=<duong dan thu muc payload\YYYY>
+    -d AddinManifest=<duong dan ALADIN.addin>
+    -d License=<duong dan license.rtf>
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <Package Name="ALADIN Revit Add-in"
+           Manufacturer="ALADIN"
+           Version="1.0.0.0"
+           UpgradeCode="A6F10C4E-5113-4816-94A5-E8A35E908D77"
+           Scope="perUser"
+           Compressed="yes">
+
+    <MajorUpgrade DowngradeErrorMessage="Da co mot phien ban moi hon cua [ProductName] duoc cai dat." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!-- Cay thu muc: %AppData%\Autodesk\Revit\Addins\<nam>\(ALADIN\) -->
+    <StandardDirectory Id="AppDataFolder">
+      <Directory Id="DirAutodesk" Name="Autodesk">
+        <Directory Id="DirRevit" Name="Revit">
+          <Directory Id="DirAddins" Name="Addins">
+            <?if $(var.Have2022) = "1" ?>
+            <Directory Id="ADDINS_2022" Name="2022">
+              <Directory Id="APPDIR_2022" Name="ALADIN" />
+            </Directory>
+            <?endif?>
+            <?if $(var.Have2023) = "1" ?>
+            <Directory Id="ADDINS_2023" Name="2023">
+              <Directory Id="APPDIR_2023" Name="ALADIN" />
+            </Directory>
+            <?endif?>
+            <?if $(var.Have2024) = "1" ?>
+            <Directory Id="ADDINS_2024" Name="2024">
+              <Directory Id="APPDIR_2024" Name="ALADIN" />
+            </Directory>
+            <?endif?>
+            <?if $(var.Have2025) = "1" ?>
+            <Directory Id="ADDINS_2025" Name="2025">
+              <Directory Id="APPDIR_2025" Name="ALADIN" />
+            </Directory>
+            <?endif?>
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <!-- ============ Features (nguoi dung chon nam trong UI) ============ -->
+    <?if $(var.Have2022) = "1" ?>
+    <Feature Id="F_2022" Title="Revit 2022" Description="Cai add-in cho Revit 2022." Level="1">
+      <ComponentRef Id="C_Manifest_2022" />
+      <ComponentRef Id="C_App_2022" />
+    </Feature>
+    <?endif?>
+    <?if $(var.Have2023) = "1" ?>
+    <Feature Id="F_2023" Title="Revit 2023" Description="Cai add-in cho Revit 2023." Level="1">
+      <ComponentRef Id="C_Manifest_2023" />
+      <ComponentRef Id="C_App_2023" />
+    </Feature>
+    <?endif?>
+    <?if $(var.Have2024) = "1" ?>
+    <Feature Id="F_2024" Title="Revit 2024" Description="Cai add-in cho Revit 2024." Level="1">
+      <ComponentRef Id="C_Manifest_2024" />
+      <ComponentRef Id="C_App_2024" />
+    </Feature>
+    <?endif?>
+    <?if $(var.Have2025) = "1" ?>
+    <Feature Id="F_2025" Title="Revit 2025" Description="Cai add-in cho Revit 2025." Level="1">
+      <ComponentRef Id="C_Manifest_2025" />
+      <ComponentRef Id="C_App_2025" />
+    </Feature>
+    <?endif?>
+
+    <!-- ============ Components ============ -->
+    <!-- Moi component dung 1 gia tri HKCU lam KeyPath (chuan cho cai per-user). -->
+
+    <?if $(var.Have2022) = "1" ?>
+    <Component Id="C_Manifest_2022" Directory="ADDINS_2022" Guid="F3D3CB98-BB6C-4BC8-A4E2-3169F44044A0">
+      <RegistryValue Root="HKCU" Key="Software\ALADIN\Revit\2022" Name="Manifest" Type="integer" Value="1" KeyPath="yes" />
+      <File Id="manifest_2022" Source="$(var.AddinManifest)" Name="ALADIN.addin" />
+    </Component>
+    <Component Id="C_App_2022" Directory="APPDIR_2022" Guid="CA3FAFA5-9172-48EA-837F-E97115D19E06">
+      <RegistryValue Root="HKCU" Key="Software\ALADIN\Revit\2022" Name="App" Type="integer" Value="1" KeyPath="yes" />
+      <File Id="dll_2022" Source="$(var.Payload2022)\ALADIN.dll" Name="ALADIN.dll" />
+    </Component>
+    <?endif?>
+
+    <?if $(var.Have2023) = "1" ?>
+    <Component Id="C_Manifest_2023" Directory="ADDINS_2023" Guid="F6C90E70-2C82-4F89-A565-2B15A584BA76">
+      <RegistryValue Root="HKCU" Key="Software\ALADIN\Revit\2023" Name="Manifest" Type="integer" Value="1" KeyPath="yes" />
+      <File Id="manifest_2023" Source="$(var.AddinManifest)" Name="ALADIN.addin" />
+    </Component>
+    <Component Id="C_App_2023" Directory="APPDIR_2023" Guid="514F8FC6-4E76-49BC-A11B-60FDA9C531B4">
+      <RegistryValue Root="HKCU" Key="Software\ALADIN\Revit\2023" Name="App" Type="integer" Value="1" KeyPath="yes" />
+      <File Id="dll_2023" Source="$(var.Payload2023)\ALADIN.dll" Name="ALADIN.dll" />
+    </Component>
+    <?endif?>
+
+    <?if $(var.Have2024) = "1" ?>
+    <Component Id="C_Manifest_2024" Directory="ADDINS_2024" Guid="24F0169C-DA7A-41A8-8174-FD4171F6DCD0">
+      <RegistryValue Root="HKCU" Key="Software\ALADIN\Revit\2024" Name="Manifest" Type="integer" Value="1" KeyPath="yes" />
+      <File Id="manifest_2024" Source="$(var.AddinManifest)" Name="ALADIN.addin" />
+    </Component>
+    <Component Id="C_App_2024" Directory="APPDIR_2024" Guid="C3D73131-F378-4473-8370-B9727CC82466">
+      <RegistryValue Root="HKCU" Key="Software\ALADIN\Revit\2024" Name="App" Type="integer" Value="1" KeyPath="yes" />
+      <File Id="dll_2024" Source="$(var.Payload2024)\ALADIN.dll" Name="ALADIN.dll" />
+    </Component>
+    <?endif?>
+
+    <?if $(var.Have2025) = "1" ?>
+    <Component Id="C_Manifest_2025" Directory="ADDINS_2025" Guid="A9A79C86-AC29-45AA-B8BC-F6B76FE1D24F">
+      <RegistryValue Root="HKCU" Key="Software\ALADIN\Revit\2025" Name="Manifest" Type="integer" Value="1" KeyPath="yes" />
+      <File Id="manifest_2025" Source="$(var.AddinManifest)" Name="ALADIN.addin" />
+    </Component>
+    <Component Id="C_App_2025" Directory="APPDIR_2025" Guid="1EAD4119-C401-45D6-9798-3A9A36EF1F54">
+      <RegistryValue Root="HKCU" Key="Software\ALADIN\Revit\2025" Name="App" Type="integer" Value="1" KeyPath="yes" />
+      <File Id="dll_2025" Source="$(var.Payload2025)\ALADIN.dll" Name="ALADIN.dll" />
+      <File Id="deps_2025" Source="$(var.Payload2025)\ALADIN.deps.json" Name="ALADIN.deps.json" />
+      <File Id="rcfg_2025" Source="$(var.Payload2025)\ALADIN.runtimeconfig.json" Name="ALADIN.runtimeconfig.json" />
+    </Component>
+    <?endif?>
+
+    <!-- UI cho phep chon nam (feature tree) -->
+    <ui:WixUI Id="WixUI_FeatureTree" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.License)" />
+
+  </Package>
+</Wix>

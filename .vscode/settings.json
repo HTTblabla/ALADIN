@@ -1,0 +1,4 @@
+{
+    "dotnet.defaultSolution": "ALADIN.2025.sln",
+    "omnisharp.useModernNet": true
+}
