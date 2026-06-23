@@ -12,9 +12,6 @@ namespace ALADIN
     [Transaction(TransactionMode.Manual)]
     public class StirrupDimCommand : IExternalCommand
     {
-        // Bật/tắt TaskDialog debug ref dầm khi cần kiểm tra.
-        private const bool DebugBeamRefs = true;
-
         public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
         {
             UIDocument uidoc = commandData.Application.ActiveUIDocument;
@@ -118,92 +115,72 @@ namespace ALADIN
                     return Result.Failed;
                 }
 
-                // 3. Pick cột
+                // 3. Pick CỘT + DẦM trong 1 lượt duy nhất, dùng PickObjects để
+                // Revit tự hỗ trợ add (click) / remove (click lại vào phần tử
+                // đã chọn, hoặc Ctrl+click) — không cần loop thủ công.
                 TaskDialog.Show("ALADIN – Dim Thép Đai",
-                    "Bước 2: Pick các CỘT liên quan (Esc để xong).");
+                    "Bước 2: Pick các CỘT và DẦM liên quan.\n" +
+                    "- Click để chọn thêm.\n" +
+                    "- Click lại vào phần tử đã chọn (hoặc Ctrl+click) để bỏ ra.\n" +
+                    "- Nhấn Enter khi xong, hoặc Esc nếu không có cột/dầm nào.");
 
                 var pickedCols = new List<FamilyInstance>();
-                while (true)
+                var pickedBeams = new List<FamilyInstance>();
+
+                IList<Reference> pickedSupportRefs;
+                try
                 {
-                    try
-                    {
-                        var r = uidoc.Selection.PickObject(ObjectType.Element,
-                            new StructuralColumnSelectionFilter(),
-                            $"Pick cột ({pickedCols.Count} đã chọn) – Esc để xong");
-                        var col = doc.GetElement(r.ElementId) as FamilyInstance;
-                        if (col != null) pickedCols.Add(col);
-                    }
-                    catch (Autodesk.Revit.Exceptions.OperationCanceledException) { break; }
+                    pickedSupportRefs = uidoc.Selection.PickObjects(
+                        ObjectType.Element,
+                        new ColumnOrFramingSelectionFilter(),
+                        "Pick các CỘT/DẦM liên quan (click=thêm, click lại=bỏ, Enter=xong)");
+                }
+                catch (Autodesk.Revit.Exceptions.OperationCanceledException)
+                {
+                    // Esc ngay từ đầu = không có cột/dầm nào, vẫn tiếp tục lệnh
+                    pickedSupportRefs = new List<Reference>();
                 }
 
-                // 3b. Pick dầm vuông góc
-                TaskDialog.Show("ALADIN – Dim Thép Đai",
-                    "Bước 3: Pick các DẦM vuông góc liên quan (Esc để xong, hoặc Esc ngay nếu không có).");
-
-                var pickedBeams = new List<FamilyInstance>();
-                while (true)
+                foreach (Reference r in pickedSupportRefs)
                 {
-                    try
+                    Element elem = doc.GetElement(r.ElementId);
+                    if (elem == null) continue;
+
+                    int catId = elem.Category?.Id.IntegerValue ?? 0;
+                    if (catId == (int)BuiltInCategory.OST_StructuralColumns)
                     {
-                        var r = uidoc.Selection.PickObject(ObjectType.Element,
-                            new StructuralFramingSelectionFilter(),
-                            $"Pick dầm ({pickedBeams.Count} đã chọn) – Esc để xong");
-                        var beam = doc.GetElement(r.ElementId) as FamilyInstance;
-                        if (beam != null) pickedBeams.Add(beam);
+                        if (elem is FamilyInstance col) pickedCols.Add(col);
                     }
-                    catch (Autodesk.Revit.Exceptions.OperationCanceledException) { break; }
+                    else if (catId == (int)BuiltInCategory.OST_StructuralFraming)
+                    {
+                        if (elem is FamilyInstance beam) pickedBeams.Add(beam);
+                    }
                 }
 
                 // 4. Gộp ref cột + dầm vuông góc + stirrup
-                double firstPos = infos.First().AxisPos;
-                double lastPos = infos.Last().AxisPos;
-
                 // isSupport = true → ref cột/dầm; false → ref đai đơn
                 var allRefItems = new List<(double pos, Reference rf, bool isSupport)>();
 
-                // Cột — giữ nguyên logic cũ (đã chạy ổn)
+                // Cột — LUÔN lấy cả 2 mặt (trong + ngoài theo beamDir) cho mọi
+                // cột, kể cả cột biên (nằm ngoài 2 đầu group). Trước đây cột
+                // biên chỉ lấy 1 mặt hướng vào stirrup, bỏ sót mặt ngoài nên
+                // không dim được bề rộng cột — giờ luôn lấy đủ 2 mặt.
                 foreach (var col in pickedCols)
                 {
-                    BoundingBoxXYZ bb = col.get_BoundingBox(null);
-                    if (bb == null) continue;
-                    double colCenter = ((bb.Min + bb.Max) * 0.5).DotProduct(beamDir);
-
-                    if (colCenter < firstPos)
-                    {
-                        var rf = GetFaceRef(col, beamDir, lookForMax: true);
-                        if (rf.rf != null) allRefItems.Add((rf.pos, rf.rf, true));
-                    }
-                    else if (colCenter > lastPos)
-                    {
-                        var rf = GetFaceRef(col, beamDir, lookForMax: false);
-                        if (rf.rf != null) allRefItems.Add((rf.pos, rf.rf, true));
-                    }
-                    else
-                    {
-                        var rfMin = GetFaceRef(col, beamDir, lookForMax: false);
-                        var rfMax = GetFaceRef(col, beamDir, lookForMax: true);
-                        if (rfMin.rf != null) allRefItems.Add((rfMin.pos, rfMin.rf, true));
-                        if (rfMax.rf != null) allRefItems.Add((rfMax.pos, rfMax.rf, true));
-                    }
+                    var rfMin = GetFaceRef(col, beamDir, lookForMax: false);
+                    var rfMax = GetFaceRef(col, beamDir, lookForMax: true);
+                    if (rfMin.rf != null) allRefItems.Add((rfMin.pos, rfMin.rf, true));
+                    if (rfMax.rf != null) allRefItems.Add((rfMax.pos, rfMax.rf, true));
                 }
 
                 // Dầm vuông góc view — tự dò 2 ref kết cấu theo kiểu CUONG_DimBeam:
                 // lấy mặt bê tông ngoài, gom candidate ref, rồi probe dimension tạm
                 // để tìm ref gần nhất phía trong. Không phụ thuộc tên ref trong family.
-                var beamDbg = DebugBeamRefs ? new System.Text.StringBuilder() : null;
-
                 foreach (var beam in pickedBeams)
                 {
                     BoundingBoxXYZ bb = beam.get_BoundingBox(null);
-                    if (bb == null)
-                    {
-                        if (DebugBeamRefs) beamDbg.AppendLine($"Beam {beam.Id}: BoundingBox null, bỏ qua");
-                        continue;
-                    }
+                    if (bb == null) continue;
                     double centerPos = ((bb.Min + bb.Max) * 0.5).DotProduct(beamDir);
-
-                    if (DebugBeamRefs)
-                        beamDbg.AppendLine($"Beam {beam.Id}: centerPos={centerPos * 304.8:F1}mm");
 
                     var picked = GetPerpendicularBeamStructuralRefs(
                         doc,
@@ -211,20 +188,11 @@ namespace ALADIN
                         beam,
                         beamDir,
                         centerPos,
-                        DebugBeamRefs ? beamDbg : null);
-
-                    if (DebugBeamRefs)
-                    {
-                        beamDbg.AppendLine($"   -> structural left: {(picked.left.rf != null ? $"pos={picked.left.pos * 304.8:F1}mm" : "KHÔNG có")}");
-                        beamDbg.AppendLine($"   -> structural right: {(picked.right.rf != null ? $"pos={picked.right.pos * 304.8:F1}mm" : "KHÔNG có")}");
-                    }
+                        null);
 
                     if (picked.left.rf != null) allRefItems.Add((picked.left.pos, picked.left.rf, true));
                     if (picked.right.rf != null) allRefItems.Add((picked.right.pos, picked.right.rf, true));
                 }
-
-                if (DebugBeamRefs && pickedBeams.Any())
-                    TaskDialog.Show("Debug Beam Refs", beamDbg.ToString());
 
                 foreach (var info in infos)
                     allRefItems.Add((info.AxisPos, info.CenterRef, false));
@@ -275,21 +243,6 @@ namespace ALADIN
 
                     TaskDialog.Show("Lỗi", "Không đủ ref để tạo dimension (sau khi lọc đai cô lập).");
                     return Result.Failed;
-                }
-
-                if (DebugBeamRefs)
-                {
-                    var refDbg = new System.Text.StringBuilder();
-                    refDbg.AppendLine($"Đã có {dedupedFinal.Count} ref hợp lệ. Chi tiết:");
-                    foreach (var item in dedupedFinal)
-                    {
-                        string typeStr;
-                        try { typeStr = item.rf.ElementReferenceType.ToString(); }
-                        catch (Exception exType) { typeStr = $"ERR: {exType.Message}"; }
-                        refDbg.AppendLine($"  pos={item.pos * 304.8:F1}mm | Type={typeStr}");
-                    }
-                    refDbg.AppendLine("\nTiếp theo: Click 1 điểm trên view để đặt đường dim.");
-                    TaskDialog.Show("Debug – Ref Types", refDbg.ToString());
                 }
 
                 // 5. Click điểm đặt dim
@@ -400,15 +353,6 @@ namespace ALADIN
                     result.Add(normalized[i]);
                 else
                     rejected.Add(normalized[i].pos);
-            }
-
-            if (DebugBeamRefs && rejected.Count > 0)
-            {
-                var dbg = new System.Text.StringBuilder();
-                dbg.AppendLine("Loại ref không tạo được probe dimension:");
-                foreach (double pos in rejected)
-                    dbg.AppendLine($"  pos={pos * 304.8:F1}mm");
-                TaskDialog.Show("Debug - Rejected Refs", dbg.ToString());
             }
 
             return result;
@@ -1304,6 +1248,18 @@ namespace ALADIN
     {
         public bool AllowElement(Element elem)
             => elem.Category?.Id.IntegerValue == (int)BuiltInCategory.OST_StructuralFraming;
+        public bool AllowReference(Reference r, XYZ p) => false;
+    }
+
+    // ── Filter gộp: cho phép pick CẢ cột và dầm trong 1 lượt PickObjects ────────
+    public class ColumnOrFramingSelectionFilter : ISelectionFilter
+    {
+        public bool AllowElement(Element elem)
+        {
+            int catId = elem.Category?.Id.IntegerValue ?? 0;
+            return catId == (int)BuiltInCategory.OST_StructuralColumns
+                || catId == (int)BuiltInCategory.OST_StructuralFraming;
+        }
         public bool AllowReference(Reference r, XYZ p) => false;
     }
 
