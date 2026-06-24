@@ -94,6 +94,8 @@
     <None Remove="Resources\pants\red_32.png" />
     <None Remove="Resources\pants\yellow_16.png" />
     <None Remove="Resources\pants\yellow_32.png" />
+    <None Remove="Resources\pants\adjusttag_16.png" />
+    <None Remove="Resources\pants\adjusttag_32.png" />
     <AddinManifestLines Include="&lt;RevitAddIns&gt;" />
     <AddinManifestLines Include="  &lt;AddIn Type=&quot;Application&quot;&gt;" />
     <AddinManifestLines Include="    &lt;Name&gt;$(AssemblyName)&lt;/Name&gt;" />
@@ -120,6 +122,8 @@
     <EmbeddedResource Include="Resources\pants\red_32.png" />
     <EmbeddedResource Include="Resources\pants\yellow_16.png" />
     <EmbeddedResource Include="Resources\pants\yellow_32.png" />
+    <EmbeddedResource Include="Resources\pants\adjusttag_16.png" />
+    <EmbeddedResource Include="Resources\pants\adjusttag_32.png" />
   </ItemGroup>
 
   <ItemGroup>
