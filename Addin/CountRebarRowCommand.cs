@@ -17,6 +17,11 @@ namespace ALADIN
         private const double GeometryTolerance = 0.00328084*3; // 3 mm in feet
         private const string CountParameterName = "count";
 
+        // --- Tham số gom nhóm đồng trục (port từ SelectCoaxialRebars.cs) ---
+        private const double CoaxialToleranceFeet = 5.0 / 304.8;  // 5 mm — khoảng cách 2 trục
+        private const double CoaxialAngleTolerance = 0.001;       // ~0.06° — song song
+        private const double MinSegmentLen = 1.0 / 304.8;         // 1 mm — lọc nhiễu
+
         public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
         {
             UIDocument uiDocument = commandData.Application.ActiveUIDocument;
@@ -65,7 +70,10 @@ namespace ALADIN
             }
 
             // --- Main rebar ---
-            List<RebarDescriptor> mainDescriptors = BuildMainDescriptors(mainRebars);
+            // Gom các cây liên tục (đồng trục + lap) thành chuỗi, rồi tính chữ ký cho
+            // cả chuỗi. Một cây chỉ được đếm chung với cây khác khi CẢ CHUỖI giống nhau.
+            Dictionary<ElementId, string> mainChainSignatures = BuildMainChainSignatures(mainRebars);
+            List<RebarDescriptor> mainDescriptors = BuildMainDescriptors(mainRebars, mainChainSignatures);
             Dictionary<string, int> mainCounts = mainDescriptors
                 .GroupBy(x => x.RowKey)
                 .ToDictionary(g => g.Key, g => g.Count());
@@ -227,18 +235,23 @@ namespace ALADIN
                     CollectRebarsFromElement(document, memberId, visitedElementIds, rebarsById);
         }
 
-        private static List<RebarDescriptor> BuildMainDescriptors(IEnumerable<Rebar> rebars)
+        private static List<RebarDescriptor> BuildMainDescriptors(
+            IEnumerable<Rebar> rebars, Dictionary<ElementId, string> chainSignatures)
         {
             List<RebarDescriptor> descriptors = new List<RebarDescriptor>();
             foreach (Rebar rebar in rebars)
             {
-                RebarDescriptor descriptor = TryCreateMainDescriptor(rebar);
+                string chainSignature;
+                if (chainSignatures == null || !chainSignatures.TryGetValue(rebar.Id, out chainSignature))
+                    chainSignature = string.Empty;
+
+                RebarDescriptor descriptor = TryCreateMainDescriptor(rebar, chainSignature);
                 if (descriptor != null) descriptors.Add(descriptor);
             }
             return descriptors;
         }
 
-        private static RebarDescriptor TryCreateMainDescriptor(Rebar rebar)
+        private static RebarDescriptor TryCreateMainDescriptor(Rebar rebar, string chainSignature)
         {
             string rebarNumber = GetRebarNumber(rebar);
             if (string.IsNullOrWhiteSpace(rebarNumber)) return null;
@@ -303,13 +316,191 @@ namespace ALADIN
                 Quantize(vector.Y),
                 Quantize(keyZ),
                 Quantize(perpCoord),
-                BuildGeometrySignature(curves));
+                BuildGeometrySignature(curves),
+                chainSignature);   // cả chuỗi phải giống nhau mới được đếm chung
 
             return new RebarDescriptor(rebar, rowKey,
                 minLocalX: startPlan.DistanceTo(endPlan),
                 maxLocalX: 0,
                 startXYZ: startPoint,
                 endXYZ: endPoint);
+        }
+
+        // ================================================================
+        // Gom nhóm chuỗi đồng trục (main rebar) + chữ ký cả chuỗi
+        // ================================================================
+
+        /// <summary>
+        /// Gom các main rebar thành những chuỗi "liên tục" (đồng trục + lap nhau),
+        /// rồi tính 1 chữ ký bất biến tịnh tiến cho cả chuỗi. Mọi cây trong cùng
+        /// chuỗi nhận cùng chữ ký. Nhờ vậy 2 cây giống nhau nhưng nằm ở 2 chuỗi
+        /// khác nhau (cả chuỗi khác) sẽ KHÔNG được đếm chung.
+        /// </summary>
+        private static Dictionary<ElementId, string> BuildMainChainSignatures(List<Rebar> rebars)
+        {
+            Dictionary<ElementId, string> result = new Dictionary<ElementId, string>();
+            if (rebars == null || rebars.Count == 0) return result;
+
+            // Cache segment thẳng (BOUND) của từng cây
+            Dictionary<ElementId, List<Line>> segCache = new Dictionary<ElementId, List<Line>>();
+            foreach (Rebar r in rebars)
+                if (!segCache.ContainsKey(r.Id))
+                    segCache[r.Id] = GetAllStraightSegments(r);
+
+            // Union-Find để gom chuỗi
+            Dictionary<ElementId, ElementId> parent = new Dictionary<ElementId, ElementId>();
+            foreach (Rebar r in rebars)
+                if (!parent.ContainsKey(r.Id)) parent[r.Id] = r.Id;
+
+            Func<ElementId, ElementId> find = null;
+            find = id =>
+            {
+                ElementId p = parent[id];
+                if (p.Equals(id)) return id;
+                ElementId root = find(p);
+                parent[id] = root;
+                return root;
+            };
+            Action<ElementId, ElementId> union = (a, b) =>
+            {
+                ElementId ra = find(a), rb = find(b);
+                if (!ra.Equals(rb)) parent[ra] = rb;
+            };
+
+            List<Rebar> list = rebars;
+            for (int i = 0; i < list.Count; i++)
+            {
+                List<Line> segI = segCache[list[i].Id];
+                if (segI.Count == 0) continue;
+                for (int j = i + 1; j < list.Count; j++)
+                {
+                    List<Line> segJ = segCache[list[j].Id];
+                    if (segJ.Count == 0) continue;
+
+                    bool connected = segI.Any(cs =>
+                        segJ.Any(ca => AreCoaxial(cs, ca) && DoSegmentsOverlap(cs, ca)));
+
+                    if (connected) union(list[i].Id, list[j].Id);
+                }
+            }
+
+            // Gom theo root
+            Dictionary<ElementId, List<Rebar>> groups = new Dictionary<ElementId, List<Rebar>>();
+            foreach (Rebar r in list)
+            {
+                ElementId root = find(r.Id);
+                if (!groups.TryGetValue(root, out List<Rebar> members))
+                {
+                    members = new List<Rebar>();
+                    groups[root] = members;
+                }
+                members.Add(r);
+            }
+
+            foreach (KeyValuePair<ElementId, List<Rebar>> kv in groups)
+            {
+                string sig = ComputeChainSignature(kv.Value);
+                foreach (Rebar r in kv.Value) result[r.Id] = sig;
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Chữ ký bất biến tịnh tiến cho cả chuỗi: mỗi cây góp (số hiệu + offset dọc
+        /// trục chuỗi tính từ đầu chuỗi + chữ ký hình học của cây). Sắp xếp để 2 chuỗi
+        /// giống hệt (kể cả khi copy sang hàng song song khác) cho cùng chuỗi ký tự.
+        /// </summary>
+        private static string ComputeChainSignature(List<Rebar> chain)
+        {
+            // Chuỗi 1 cây: không cần ràng buộc theo nhóm → giữ logic đếm như cũ.
+            if (chain == null || chain.Count <= 1) return "single";
+
+            // Trục chung của chuỗi = hướng của segment thẳng dài nhất
+            Line longest = null;
+            double maxLen = 0.0;
+            foreach (Rebar r in chain)
+                foreach (Line seg in GetAllStraightSegments(r))
+                    if (seg.Length > maxLen) { maxLen = seg.Length; longest = seg; }
+            if (longest == null) return "single";
+
+            XYZ axis = longest.Direction;
+            if (ShouldFlip(axis)) axis = axis.Negate();
+
+            // Gốc chuỗi = hình chiếu nhỏ nhất lên trục (bất biến tịnh tiến)
+            double chainMin = double.MaxValue;
+            List<IList<Curve>> curveSets = new List<IList<Curve>>();
+            foreach (Rebar r in chain)
+            {
+                IList<Curve> curves = r.GetCenterlineCurves(
+                    false, false, false, MultiplanarOption.IncludeAllMultiplanarCurves, 0);
+                curveSets.Add(curves);
+                foreach (Curve c in curves)
+                {
+                    chainMin = Math.Min(chainMin, c.GetEndPoint(0).DotProduct(axis));
+                    chainMin = Math.Min(chainMin, c.GetEndPoint(1).DotProduct(axis));
+                }
+            }
+
+            List<string> parts = new List<string>();
+            for (int i = 0; i < chain.Count; i++)
+            {
+                IList<Curve> curves = curveSets[i];
+                if (curves.Count == 0) continue;
+
+                double barMin = double.MaxValue;
+                foreach (Curve c in curves)
+                {
+                    barMin = Math.Min(barMin, c.GetEndPoint(0).DotProduct(axis));
+                    barMin = Math.Min(barMin, c.GetEndPoint(1).DotProduct(axis));
+                }
+                double offset = barMin - chainMin;
+
+                parts.Add(string.Join(",",
+                    GetRebarNumber(chain[i]),
+                    Quantize(offset),
+                    BuildGeometrySignature(curves)));
+            }
+            parts.Sort(StringComparer.Ordinal);
+            return string.Join("#", parts);
+        }
+
+        // ---- Helper port từ SelectCoaxialRebars.cs ----
+
+        /// <summary>Tất cả segment THẲNG (BOUND) của rebar, bỏ hook/bend.</summary>
+        private static List<Line> GetAllStraightSegments(Rebar rebar)
+        {
+            List<Line> segs = new List<Line>();
+            IList<Curve> curves = rebar.GetCenterlineCurves(
+                false, true, true, MultiplanarOption.IncludeAllMultiplanarCurves, 0);
+            if (curves == null) return segs;
+            foreach (Curve c in curves)
+                if (c is Line line && line.Length >= MinSegmentLen)
+                    segs.Add(line);
+            return segs;
+        }
+
+        /// <summary>Song song VÀ khoảng cách giữa 2 trục vô hạn ≤ CoaxialToleranceFeet.</summary>
+        private static bool AreCoaxial(Line seg1, Line seg2)
+        {
+            XYZ dir1 = seg1.Direction;
+            XYZ dir2 = seg2.Direction;
+            if (1.0 - Math.Abs(dir1.DotProduct(dir2)) > CoaxialAngleTolerance) return false;
+            XYZ v = seg2.GetEndPoint(0) - seg1.GetEndPoint(0);
+            return v.CrossProduct(dir1).GetLength() <= CoaxialToleranceFeet;
+        }
+
+        /// <summary>Hình chiếu 2 segment lên trục seg1 có giao nhau (lap nhau).</summary>
+        private static bool DoSegmentsOverlap(Line seg1, Line seg2)
+        {
+            XYZ dir = seg1.Direction;
+            XYZ origin = seg1.GetEndPoint(0);
+            double t1min = 0.0;
+            double t1max = seg1.Length;
+            double t2a = (seg2.GetEndPoint(0) - origin).DotProduct(dir);
+            double t2b = (seg2.GetEndPoint(1) - origin).DotProduct(dir);
+            double t2min = Math.Min(t2a, t2b);
+            double t2max = Math.Max(t2a, t2b);
+            return t1min <= t2max && t2min <= t1max;
         }
 
         private static List<RebarDescriptor> BuildSupportDescriptors(IEnumerable<Rebar> rebars)
