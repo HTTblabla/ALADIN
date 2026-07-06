@@ -199,6 +199,15 @@ namespace ALADIN
                     toolTip: "Edit floor slope arrow.",
                     smallIcon: RibbonIcons.EditSlope16,
                     largeIcon: RibbonIcons.EditSlope32),
+                                   new RibbonButtonInfo(
+                    group: "Floor",
+                    name: "ALADIN.MergeFloorsCommand",
+                    text: "Merge Floors Remaining ID",
+                    commandClass: typeof(MergeFloorsCommand).FullName,
+                    toolTip: "1.Pick Orgirin Floor (Remaining ID)\n" +
+                    "2. Pick Intersecting Floor",
+                    smallIcon: RibbonIcons.Floor16_blue,
+                    largeIcon: RibbonIcons.Floor32_blue),
 
                 new RibbonButtonInfo(
                     group: "Group",
