@@ -135,68 +135,85 @@ namespace ALADIN
             XYZ center = GetFloorCenter(floor);
 
             var ses = new SketchEditScope(doc, "Edit Slope Arrow");
+            bool started = false;
+            bool committed = false;
+
             try
             {
                 ses.Start(floorSketch.Id);
+                started = true;
 
                 using (var tx = new Transaction(doc, "Move Slope Arrow"))
                 {
                     tx.Start();
-
-                    Line curLine = arrow.GeometryCurve as Line;
-                    if (curLine != null)
+                    try
                     {
-                        XYZ curTail = curLine.GetEndPoint(0);
-                        XYZ curHead = curLine.GetEndPoint(1);
-
-                        bool tailOnBoundary = IsPointOnBoundary(curTail, boundaryLoops);
-                        bool headOnBoundary = IsPointOnBoundary(curHead, boundaryLoops);
-
-                        if (tailOnBoundary || headOnBoundary)
+                        Line curLine = arrow.GeometryCurve as Line;
+                        if (curLine != null)
                         {
-                            XYZ shiftedTail = curTail;
-                            XYZ shiftedHead = curHead;
+                            XYZ curTail = curLine.GetEndPoint(0);
+                            XYZ curHead = curLine.GetEndPoint(1);
 
-                            const int maxIter = 20;
+                            bool tailOnBoundary = IsPointOnBoundary(curTail, boundaryLoops);
+                            bool headOnBoundary = IsPointOnBoundary(curHead, boundaryLoops);
 
-                            if (tailOnBoundary)
+                            if (tailOnBoundary || headOnBoundary)
                             {
-                                int guard = 0;
-                                while (IsPointOnBoundary(shiftedTail, boundaryLoops) && guard++ < maxIter)
-                                    shiftedTail = ShiftTowardCenter(shiftedTail, center, ShiftDistanceFeet);
-                            }
+                                XYZ shiftedTail = curTail;
+                                XYZ shiftedHead = curHead;
 
-                            if (headOnBoundary)
-                            {
-                                int guard = 0;
-                                while (IsPointOnBoundary(shiftedHead, boundaryLoops) && guard++ < maxIter)
-                                    shiftedHead = ShiftTowardCenter(shiftedHead, center, ShiftDistanceFeet);
-                            }
+                                const int maxIter = 20;
 
-                            if (shiftedTail.DistanceTo(shiftedHead) > 1e-6)
-                            {
-                                Line tempLine = Line.CreateBound(shiftedTail, shiftedHead);
-                                SetArrowGeometry(arrow, tempLine);
-                                doc.Regenerate();
+                                if (tailOnBoundary)
+                                {
+                                    int guard = 0;
+                                    while (IsPointOnBoundary(shiftedTail, boundaryLoops) && guard++ < maxIter)
+                                        shiftedTail = ShiftTowardCenter(shiftedTail, center, ShiftDistanceFeet);
+                                }
+
+                                if (headOnBoundary)
+                                {
+                                    int guard = 0;
+                                    while (IsPointOnBoundary(shiftedHead, boundaryLoops) && guard++ < maxIter)
+                                        shiftedHead = ShiftTowardCenter(shiftedHead, center, ShiftDistanceFeet);
+                                }
+
+                                if (shiftedTail.DistanceTo(shiftedHead) > 1e-6)
+                                {
+                                    Line tempLine = Line.CreateBound(shiftedTail, shiftedHead);
+                                    SetArrowGeometry(arrow, tempLine);
+                                    doc.Regenerate();
+                                }
                             }
                         }
+
+                        SetArrowGeometry(arrow, targetLine);
+                        doc.Regenerate();
+
+                        SetArrowParams(doc, arrow, snap);
+                        doc.Regenerate();
+
+                        tx.Commit();
                     }
-
-                    SetArrowGeometry(arrow, targetLine);
-                    doc.Regenerate();
-
-                    SetArrowParams(doc, arrow, snap);
-                    doc.Regenerate();
-
-                    tx.Commit();
+                    catch
+                    {
+                        if (tx.GetStatus() == TransactionStatus.Started)
+                        {
+                            try { tx.RollBack(); } catch { }
+                        }
+                        throw;
+                    }
                 }
 
                 ses.Commit(new NoAbortFailureHandler());
+                committed = true;
             }
-            catch (Exception)
+            finally
             {
-                try { ses.Cancel(); } catch { }
-                throw;
+                if (started && !committed)
+                {
+                    try { ses.Cancel(); } catch { /* best-effort, scope có thể đã ở trạng thái không hợp lệ để cancel */ }
+                }
             }
         }
 
