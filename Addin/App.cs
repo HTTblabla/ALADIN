@@ -110,6 +110,22 @@ namespace ALADIN
                     smallIcon: RibbonIcons.DragTag16,
                     largeIcon: RibbonIcons.DragTag32));
 
+            // Nút đứng riêng: Check & AutoFix vị trí lệch trục
+            RibbonHelper.AddPushButton(
+                panel,
+                assemblyPath,
+                new RibbonButtonInfo(
+                    group: "Check",
+                    name: "ALADIN.CheckAxisAlignment",
+                    text: "Fix Axis",
+                    commandClass: typeof(CheckAxisAlignmentCommand).FullName,
+                    toolTip: "Check & AutoFix vị trí cấu kiện bị lẻ so với trục:\n"
+                           + "1. Pick 2 trục tham chiếu (X, Y)\n"
+                           + "2. Tick loại cấu kiện + nhập số chữ số thập phân\n"
+                           + "3. Quét → chọn cấu kiện lệch → AutoFix nắn về vị trí chẵn.",
+                    smallIcon: RibbonIcons.SelectGroup16,
+                    largeIcon: RibbonIcons.SelectGroup32));
+
             return Result.Succeeded;
         }
 
