@@ -83,8 +83,7 @@ namespace ALADIN
         /// </summary>
         public void OnIdling(object sender, IdlingEventArgs e)
         {
-            e.SetRaiseWithoutDelay(); // đồng bộ nhạy hơn
-
+            // Không gọi SetRaiseWithoutDelay để tránh ghim CPU; Idling mặc định đủ nhạy.
             if (Window == null || !Window.IsLoaded)
                 return;
 
