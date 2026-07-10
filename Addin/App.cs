@@ -25,6 +25,14 @@ namespace ALADIN
 
             string assemblyPath =
                 Assembly.GetExecutingAssembly().Location;
+            PulldownButton ViewMenu =
+            RibbonHelper.AddPulldownButton(
+                panel,
+                "ViewMenu",
+                "View",
+                "View Tools",
+                largeIcon: RibbonIcons.pant32,
+                 smallIcon: RibbonIcons.pant16);
 
             PulldownButton beamMenu =
                 RibbonHelper.AddPulldownButton(
@@ -88,6 +96,12 @@ namespace ALADIN
                         break;
 
                     case "Group":
+                        RibbonHelper.AddPushButton(
+                            groupMenu,
+                            assemblyPath,
+                            button);
+                        break;
+                    case "View":
                         RibbonHelper.AddPushButton(
                             groupMenu,
                             assemblyPath,
@@ -207,7 +221,7 @@ namespace ALADIN
                     toolTip: "Slit Floor By Lines.",
                     smallIcon: RibbonIcons.CountRebar16,
                     largeIcon: RibbonIcons.CountRebar32),
-                    new RibbonButtonInfo(
+                 new RibbonButtonInfo(
                     group: "Floor",
                     name: "ALADIN.EditSlopeFloor",
                     text: "Edit Slope Floor",
@@ -215,7 +229,15 @@ namespace ALADIN
                     toolTip: "Edit floor slope arrow.",
                     smallIcon: RibbonIcons.EditSlope16,
                     largeIcon: RibbonIcons.EditSlope32),
-                                   new RibbonButtonInfo(
+                   new RibbonButtonInfo(
+                    group: "View",
+                    name: "ALADIN.FindTemplateAppliedFilter",
+                    text: "Find Template Applied Filter",
+                    commandClass: typeof(FilterUsageCheckerCommand).FullName,
+                    toolTip: ".....",
+                    smallIcon: RibbonIcons.FindFilter16,
+                    largeIcon: RibbonIcons.FindFilter32),
+                new RibbonButtonInfo(
                     group: "Floor",
                     name: "ALADIN.MergeFloorsCommand",
                     text: "Merge Floors Remaining ID",

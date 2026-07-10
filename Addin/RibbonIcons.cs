@@ -25,6 +25,9 @@
 
         public const string DragTag16 = "ALADIN.Resources.pants.adjusttag_16.png";
         public const string DragTag32 = "ALADIN.Resources.pants.adjusttag_32.png";
+
+        public const string FindFilter16 = "ALADIN.Resources.pants.yellow_16.png";
+        public const string FindFilter32 = "ALADIN.Resources.pants.yellow_32.png";
         //Group Shirt
     }
 }
