@@ -96,8 +96,19 @@ namespace ALADIN
                         using (var tx = new Transaction(doc, $"Recreate Floor With Slope {tgt.Id}"))
                         {
                             tx.Start();
+
+                            FailureHandlingOptions failureOptions = tx.GetFailureHandlingOptions();
+                            failureOptions.SetForcedModalHandling(true);
+                            failureOptions.SetDelayedMiniWarnings(false);
+                            tx.SetFailureHandlingOptions(failureOptions);
+
                             tgt = RecreateFloorWithSlope(doc, tgt, snap);
-                            tx.Commit();
+                            TransactionStatus status = tx.Commit();
+                            if (status != TransactionStatus.Committed)
+                            {
+                                throw new InvalidOperationException(
+                                    $"Recreate Floor transaction ended with status {status}.");
+                            }
                         }
                         EditExistingArrow(doc, tgt, snap);
                         EditExistingArrow(doc, tgt, snap);
@@ -110,6 +121,14 @@ namespace ALADIN
                     errs.Add($"Floor {tgt?.Id?.IntegerValue}\nHasArrow: {hasArrow}\n" +
                         $"[{ex.GetType().Name}] {ex.Message}\n" +
                         $"@ {(ex.StackTrace ?? "").Split('\n').FirstOrDefault()?.Trim()}");
+
+                    // Do not start another SketchEditScope if the previous one could
+                    // not be closed. Every following floor would fail for the same reason.
+                    if (ex is SketchScopeCleanupException)
+                    {
+                        errs.Add("Batch stopped because the previous SketchEditScope could not be closed.");
+                        break;
+                    }
                 }
             }
 
@@ -146,6 +165,14 @@ namespace ALADIN
                 using (var tx = new Transaction(doc, "Move Slope Arrow"))
                 {
                     tx.Start();
+
+                    // Keep Revit's failure dialog modal so the batch does not move on
+                    // until the user has resolved or cancelled the current floor.
+                    FailureHandlingOptions failureOptions = tx.GetFailureHandlingOptions();
+                    failureOptions.SetForcedModalHandling(true);
+                    failureOptions.SetDelayedMiniWarnings(false);
+                    tx.SetFailureHandlingOptions(failureOptions);
+
                     try
                     {
                         Line curLine = arrow.GeometryCurve as Line;
@@ -193,7 +220,12 @@ namespace ALADIN
                         SetArrowParams(doc, arrow, snap);
                         doc.Regenerate();
 
-                        tx.Commit();
+                        TransactionStatus status = tx.Commit();
+                        if (status != TransactionStatus.Committed)
+                        {
+                            throw new InvalidOperationException(
+                                $"Move Slope Arrow transaction ended with status {status}.");
+                        }
                     }
                     catch
                     {
@@ -205,14 +237,35 @@ namespace ALADIN
                     }
                 }
 
-                ses.Commit(new NoAbortFailureHandler());
+                // Let Revit show its native warning/error dialog. For non-ignorable
+                // Spot Dimension failures, the user can delete the invalid annotation
+                // or cancel before this command proceeds to the next floor.
+                ses.Commit(new ShowRevitFailureHandler());
+
+                if (ses.IsActive)
+                    throw new InvalidOperationException("SketchEditScope remained active after Commit.");
+
                 committed = true;
             }
             finally
             {
-                if (started && !committed)
+                if (started && !committed && ses.IsActive)
                 {
-                    try { ses.Cancel(); } catch { /* best-effort, scope có thể đã ở trạng thái không hợp lệ để cancel */ }
+                    try
+                    {
+                        ses.Cancel();
+                    }
+                    catch (Exception cleanupEx)
+                    {
+                        throw new SketchScopeCleanupException(
+                            "Could not cancel the active SketchEditScope.", cleanupEx);
+                    }
+
+                    if (ses.IsActive)
+                    {
+                        throw new SketchScopeCleanupException(
+                            "SketchEditScope is still active after Cancel.");
+                    }
                 }
             }
         }
@@ -598,6 +651,27 @@ namespace ALADIN
                 if (f.GetSeverity() == FailureSeverity.Warning)
                     a.DeleteWarning(f);
             return FailureProcessingResult.Continue;
+        }
+    }
+
+    internal class ShowRevitFailureHandler : IFailuresPreprocessor
+    {
+        public FailureProcessingResult PreprocessFailures(FailuresAccessor a)
+        {
+            return FailureProcessingResult.Continue;
+        }
+    }
+
+    internal class SketchScopeCleanupException : InvalidOperationException
+    {
+        public SketchScopeCleanupException(string message)
+            : base(message)
+        {
+        }
+
+        public SketchScopeCleanupException(string message, Exception innerException)
+            : base(message, innerException)
+        {
         }
     }
 }

@@ -49,10 +49,12 @@ namespace ALADIN
             var allCurves = new List<Curve>();
             foreach (var loop in floorLoops)
                 foreach (var c in loop) allCurves.Add(c);
+            int boundaryCurveCount = allCurves.Count;
             foreach (var c in cutCurves) allCurves.Add(c);
 
             // 2. Tính giao điểm, chặt curve → edges
-            var edges = SplitCurvesAtIntersections(allCurves);
+            var edges = SplitCurvesAtIntersections(
+                allCurves, boundaryCurveCount, floorLoops);
 
             // 3. Dựng đồ thị planar (half-edge DCEL-lite)
             var graph = BuildPlanarGraph(edges);
@@ -67,11 +69,165 @@ namespace ALADIN
             return AssignHolesToPieces(faces);
         }
 
+        /// <summary>
+        /// Chế độ best-effort:
+        /// 1. Thử toàn bộ cut curves cùng lúc để giữ được các mạng line nối,
+        ///    overlap và giao nhau phức tạp.
+        /// 2. Đồng thời thử tuần tự từng line trên từng region hiện có.
+        ///    Line nào không làm tăng số region sẽ bị bỏ qua.
+        /// 3. Chọn kết quả tạo được nhiều region hợp lệ hơn.
+        ///
+        /// Nhờ đó một line hở/lỗi không thể làm mất kết quả của các line hợp lệ.
+        /// </summary>
+        public static List<(CurveLoop outer, List<CurveLoop> holes)> SplitBestEffort(
+            IList<CurveLoop> floorLoops,
+            IList<Curve> cutCurves)
+        {
+            var combined = Split(floorLoops, cutCurves);
+            var sequential = SplitSequentially(floorLoops, cutCurves);
+
+            return sequential.Count > combined.Count
+                ? sequential
+                : combined;
+        }
+
+        public static string BuildDiagnostics(
+            IList<CurveLoop> floorLoops,
+            IList<Curve> cutCurves)
+        {
+            var text = new System.Text.StringBuilder();
+            int boundaryCurveCount = floorLoops?
+                .Sum(loop => loop?.Count() ?? 0) ?? 0;
+
+            text.AppendLine(
+                $"Input: loops={floorLoops?.Count ?? 0}, " +
+                $"boundaryCurves={boundaryCurveCount}, cuts={cutCurves?.Count ?? 0}");
+
+            try
+            {
+                text.AppendLine($"Combined pieces={Split(floorLoops, cutCurves).Count}");
+            }
+            catch (Exception ex)
+            {
+                text.AppendLine($"Combined exception={ex.Message}");
+            }
+
+            try
+            {
+                text.AppendLine(
+                    $"Sequential pieces={SplitSequentially(floorLoops, cutCurves).Count}");
+            }
+            catch (Exception ex)
+            {
+                text.AppendLine($"Sequential exception={ex.Message}");
+            }
+
+            if (cutCurves != null)
+            {
+                for (int i = 0; i < cutCurves.Count; i++)
+                {
+                    Curve cut = cutCurves[i];
+                    int boundaryHits = CountDistinctBoundaryHits(floorLoops, cut);
+                    try
+                    {
+                        int singlePieces = Split(
+                            floorLoops,
+                            new List<Curve> { cut }).Count;
+                        text.AppendLine(
+                            $"Cut {i + 1}: boundaryHits={boundaryHits}, " +
+                            $"singlePieces={singlePieces}");
+                    }
+                    catch (Exception ex)
+                    {
+                        text.AppendLine(
+                            $"Cut {i + 1}: boundaryHits={boundaryHits}, " +
+                            $"exception={ex.Message}");
+                    }
+                }
+            }
+
+            return text.ToString().TrimEnd();
+        }
+
+        private static int CountDistinctBoundaryHits(
+            IList<CurveLoop> floorLoops,
+            Curve cut)
+        {
+            if (floorLoops == null || cut == null) return 0;
+
+            var parameters = new HashSet<long>();
+            foreach (CurveLoop loop in floorLoops)
+            {
+                foreach (Curve boundary in loop)
+                {
+                    foreach (var (_, cutParameter) in IntersectCurves(boundary, cut))
+                    {
+                        parameters.Add(
+                            (long)Math.Round(cutParameter / 1e-6));
+                    }
+                }
+            }
+
+            return parameters.Count;
+        }
+
+        private static List<(CurveLoop outer, List<CurveLoop> holes)> SplitSequentially(
+            IList<CurveLoop> floorLoops,
+            IList<Curve> cutCurves)
+        {
+            if (floorLoops == null || floorLoops.Count == 0)
+                return new List<(CurveLoop outer, List<CurveLoop> holes)>();
+
+            var regions = new List<(CurveLoop outer, List<CurveLoop> holes)>
+            {
+                (floorLoops[0], floorLoops.Skip(1).ToList())
+            };
+
+            foreach (Curve cutCurve in cutCurves)
+            {
+                var nextRegions =
+                    new List<(CurveLoop outer, List<CurveLoop> holes)>();
+
+                foreach (var region in regions)
+                {
+                    var regionLoops = new List<CurveLoop> { region.outer };
+                    regionLoops.AddRange(region.holes);
+
+                    List<(CurveLoop outer, List<CurveLoop> holes)> trial;
+                    try
+                    {
+                        trial = Split(
+                            regionLoops,
+                            new List<Curve> { cutCurve });
+                    }
+                    catch
+                    {
+                        // Line này lỗi với region hiện tại: giữ nguyên region
+                        // và tiếp tục thử các line còn lại.
+                        nextRegions.Add(region);
+                        continue;
+                    }
+
+                    if (trial.Count > 1)
+                        nextRegions.AddRange(trial);
+                    else
+                        nextRegions.Add(region);
+                }
+
+                regions = nextRegions;
+            }
+
+            return regions;
+        }
+
         // ════════════════════════════════════════════════════════════════════
         //  STEP 1 – Split curves at all intersections
         // ════════════════════════════════════════════════════════════════════
 
-        private static List<CurveSegment> SplitCurvesAtIntersections(List<Curve> curves)
+        private static List<CurveSegment> SplitCurvesAtIntersections(
+            List<Curve> curves,
+            int boundaryCurveCount,
+            IList<CurveLoop> floorLoops)
         {
             // Thu thập tất cả giao điểm (kể cả đầu/cuối) trên mỗi curve
             // splitParams[i] = danh sách tham số t trên curves[i] cần chặt
@@ -83,6 +239,13 @@ namespace ALADIN
             {
                 for (int j = i + 1; j < curves.Count; j++)
                 {
+                    // Curve.Intersect() không trả đủ các đầu mút khi 2 line
+                    // đồng thẳng và chồng nhau. Tách riêng trường hợp này để
+                    // chia cả hai line tại mọi đầu mút của đoạn overlap.
+                    if (TryAddCollinearLineSplitParams(
+                        curves[i], curves[j], splitParams[i], splitParams[j]))
+                        continue;
+
                     var pts = IntersectCurves(curves[i], curves[j]);
                     foreach (var (pi, pj) in pts)
                     {
@@ -109,10 +272,234 @@ namespace ALADIN
                     var sub = ExtractSubCurveByPoints(curves[i], ptStart, ptEnd);
                     if (sub == null) continue;
 
+                    // Chỉ giữ phần đường cắt thực sự nằm trong vùng sàn.
+                    // Các đoạn ngoài biên là dangling edges, làm DCEL trace
+                    // sai face khi line kéo dài vượt sàn hoặc overlap nhau.
+                    if (i >= boundaryCurveCount)
+                    {
+                        XYZ mid = sub.Evaluate(0.5, true);
+                        if (!IsPointInsideFloorRegion(mid, floorLoops))
+                            continue;
+                    }
+
                     segments.Add(new CurveSegment(sub, ptStart, ptEnd));
                 }
             }
-            return segments;
+
+            // Các line chồng nhau sinh ra những sub-segment trùng hình học.
+            // Chỉ giữ một bản; nếu không graph sẽ có nhiều half-edge cùng
+            // hướng và face traversal có thể tạo loop hỏng hoặc dư piece.
+            return RemoveDanglingSegments(DeduplicateSegments(segments));
+        }
+
+        /// <summary>
+        /// Loại các nhánh hở khỏi planar graph trước khi trace face.
+        ///
+        /// Một cut line dừng giữa sàn tạo vertex bậc 1. Sau khi bỏ cạnh cuối,
+        /// vertex kế tiếp có thể lại trở thành bậc 1, nên phải lặp đến khi
+        /// không còn cạnh cụt. Boundary khép kín luôn có bậc >= 2 và được giữ.
+        ///
+        /// Cách này vẫn giữ được:
+        /// - line nối boundary -> boundary;
+        /// - nhiều line ghép/overlap nhau thành một đường cắt hoàn chỉnh;
+        /// - mạng line kín hoặc mạng nối vào boundary ở nhiều vị trí.
+        /// </summary>
+        private static List<CurveSegment> RemoveDanglingSegments(
+            List<CurveSegment> segments)
+        {
+            var remaining = segments.ToList();
+
+            while (remaining.Count > 0)
+            {
+                var degree = new Dictionary<string, int>();
+                foreach (CurveSegment segment in remaining)
+                {
+                    IncrementDegree(degree, GraphPointKey(segment.Start));
+                    IncrementDegree(degree, GraphPointKey(segment.End));
+                }
+
+                var next = remaining
+                    .Where(segment =>
+                        degree[GraphPointKey(segment.Start)] >= 2 &&
+                        degree[GraphPointKey(segment.End)] >= 2)
+                    .ToList();
+
+                if (next.Count == remaining.Count)
+                    return remaining;
+
+                remaining = next;
+            }
+
+            return remaining;
+        }
+
+        private static void IncrementDegree(
+            Dictionary<string, int> degree,
+            string key)
+        {
+            degree[key] = degree.TryGetValue(key, out int value)
+                ? value + 1
+                : 1;
+        }
+
+        private static string GraphPointKey(XYZ point)
+        {
+            // Phải giống tolerance gom vertex trong PlanarGraph.VertexKey().
+            const double snap = 1e-5;
+            long x = (long)Math.Round(point.X / snap);
+            long y = (long)Math.Round(point.Y / snap);
+            long z = (long)Math.Round(point.Z / snap);
+            return $"{x},{y},{z}";
+        }
+
+        private static bool IsPointInsideFloorRegion(
+            XYZ point,
+            IList<CurveLoop> floorLoops)
+        {
+            if (floorLoops == null || floorLoops.Count == 0) return false;
+
+            // Segment nằm đúng trên boundary không phải là đường chia mới.
+            if (floorLoops.Any(loop => IsPointOnLoopBoundary(point, loop)))
+                return false;
+
+            if (!IsPointInsideCurveLoop2D(point, floorLoops[0]))
+                return false;
+
+            for (int i = 1; i < floorLoops.Count; i++)
+                if (IsPointInsideCurveLoop2D(point, floorLoops[i]))
+                    return false;
+
+            return true;
+        }
+
+        private static bool IsPointOnLoopBoundary(XYZ point, CurveLoop loop)
+        {
+            foreach (Curve curve in loop)
+            {
+                try
+                {
+                    IntersectionResult projection = curve.Project(point);
+                    if (projection != null && projection.Distance <= Tol)
+                        return true;
+                }
+                catch { }
+            }
+            return false;
+        }
+
+        private static bool IsPointInsideCurveLoop2D(XYZ point, CurveLoop loop)
+        {
+            int crossings = 0;
+            foreach (Curve curve in loop)
+            {
+                List<XYZ> points = SampleCurve(curve, curve is Line ? 1 : 24);
+                for (int i = 0; i < points.Count - 1; i++)
+                {
+                    XYZ a = points[i];
+                    XYZ b = points[i + 1];
+                    if ((a.Y > point.Y) == (b.Y > point.Y)) continue;
+
+                    double x = a.X +
+                        (point.Y - a.Y) * (b.X - a.X) / (b.Y - a.Y);
+                    if (point.X < x) crossings++;
+                }
+            }
+            return (crossings & 1) == 1;
+        }
+
+        /// <summary>
+        /// Nếu a và b là hai line đồng thẳng, thêm endpoint của mỗi line nằm
+        /// trên line kia vào tập tham số split. Trả về true khi chúng có phần
+        /// giao nhau (kể cả chỉ chạm tại endpoint).
+        /// </summary>
+        private static bool TryAddCollinearLineSplitParams(
+            Curve a,
+            Curve b,
+            HashSet<double> splitA,
+            HashSet<double> splitB)
+        {
+            if (!(a is Line lineA) || !(b is Line lineB)) return false;
+
+            XYZ a0 = lineA.GetEndPoint(0);
+            XYZ a1 = lineA.GetEndPoint(1);
+            XYZ b0 = lineB.GetEndPoint(0);
+            XYZ b1 = lineB.GetEndPoint(1);
+            XYZ da = a1 - a0;
+            XYZ db = b1 - b0;
+            double lenA = da.GetLength();
+            double lenB = db.GetLength();
+            if (lenA < Tol || lenB < Tol) return false;
+
+            // Song song và cùng nằm trên một đường thẳng.
+            if (da.CrossProduct(db).GetLength() > AngleTol * lenA * lenB)
+                return false;
+            if ((b0 - a0).CrossProduct(da).GetLength() > Tol * lenA)
+                return false;
+
+            double b0OnA = NormalisedLineProjection(a0, da, b0);
+            double b1OnA = NormalisedLineProjection(a0, da, b1);
+            double overlapStart = Math.Max(0.0, Math.Min(b0OnA, b1OnA));
+            double overlapEnd = Math.Min(1.0, Math.Max(b0OnA, b1OnA));
+            if (overlapEnd < overlapStart - Tol) return false;
+
+            AddParamIfOnSegment(splitA, b0OnA);
+            AddParamIfOnSegment(splitA, b1OnA);
+
+            double a0OnB = NormalisedLineProjection(b0, db, a0);
+            double a1OnB = NormalisedLineProjection(b0, db, a1);
+            AddParamIfOnSegment(splitB, a0OnB);
+            AddParamIfOnSegment(splitB, a1OnB);
+            return true;
+        }
+
+        private static double NormalisedLineProjection(XYZ origin, XYZ direction, XYZ point)
+            => (point - origin).DotProduct(direction) /
+               direction.DotProduct(direction);
+
+        private static void AddParamIfOnSegment(HashSet<double> values, double parameter)
+        {
+            if (parameter < -Tol || parameter > 1.0 + Tol) return;
+            values.Add(Math.Max(0.0, Math.Min(1.0, parameter)));
+        }
+
+        private static List<CurveSegment> DeduplicateSegments(
+            IEnumerable<CurveSegment> segments)
+        {
+            var unique = new Dictionary<string, CurveSegment>();
+            foreach (CurveSegment segment in segments)
+            {
+                string key = SegmentKey(segment);
+                if (!unique.ContainsKey(key))
+                    unique.Add(key, segment);
+            }
+            return unique.Values.ToList();
+        }
+
+        private static string SegmentKey(CurveSegment segment)
+        {
+            string start = PointKey(segment.Start);
+            string end = PointKey(segment.End);
+            if (string.CompareOrdinal(start, end) > 0)
+            {
+                string temp = start;
+                start = end;
+                end = temp;
+            }
+
+            if (segment.Curve is Line)
+                return $"L|{start}|{end}";
+
+            XYZ mid = segment.Curve.Evaluate(0.5, true);
+            return $"C|{start}|{end}|{PointKey(mid)}";
+        }
+
+        private static string PointKey(XYZ point)
+        {
+            const double snap = 1e-6;
+            long x = (long)Math.Round(point.X / snap);
+            long y = (long)Math.Round(point.Y / snap);
+            long z = (long)Math.Round(point.Z / snap);
+            return $"{x},{y},{z}";
         }
 
         // ── Giao điểm giữa 2 curve (trả về tham số chuẩn hoá [0,1]) ─────────
@@ -587,6 +974,8 @@ namespace ALADIN
             sb.AppendLine(TestRectangleSplitIntoThree());
             sb.AppendLine(TestRectangleWithHoleSplit());
             sb.AppendLine(TestArcCut());
+            sb.AppendLine(TestOverlappingCutLines());
+            sb.AppendLine(TestSkipsDanglingCutLine());
 
             return sb.ToString();
         }
@@ -701,6 +1090,64 @@ namespace ALADIN
             catch (Exception ex)
             {
                 return $"✗ Test4 EXCEPTION: {ex.Message}";
+            }
+        }
+
+        // ── Test 5: Hai cut line chồng nhau phải hợp thành một đường cắt ────
+        private static string TestOverlappingCutLines()
+        {
+            try
+            {
+                var outer = MakeRectLoop(0, 0, 10, 6);
+                // Cả hai line đều vượt ra ngoài sàn và overlap từ x=3..7.
+                // Sau khi clip, hợp của chúng phải là đường x=0..10.
+                var cut1 = Line.CreateBound(new XYZ(-2, 3, 0), new XYZ(7, 3, 0));
+                var cut2 = Line.CreateBound(new XYZ(3, 3, 0), new XYZ(12, 3, 0));
+
+                var result = PolygonSplitter.Split(
+                    new List<CurveLoop> { outer },
+                    new List<Curve> { cut1, cut2 });
+
+                bool ok = result.Count == 2;
+                return ok
+                    ? "✓ Test5 PASS: overlapping lines → 2 pieces"
+                    : $"✗ Test5 FAIL: got {result.Count} pieces";
+            }
+            catch (Exception ex)
+            {
+                return $"✗ Test5 EXCEPTION: {ex.Message}";
+            }
+        }
+
+        // ── Test 6: Bỏ line dừng giữa sàn, vẫn dùng line hợp lệ ─────────────
+        private static string TestSkipsDanglingCutLine()
+        {
+            try
+            {
+                var outer = MakeRectLoop(0, 0, 10, 6);
+
+                // Line hợp lệ: nối hai cạnh trái/phải và chia sàn làm đôi.
+                var valid = Line.CreateBound(
+                    new XYZ(-2, 3, 0),
+                    new XYZ(12, 3, 0));
+
+                // Line lỗi: bắt đầu ở boundary trái nhưng dừng giữa sàn.
+                var dangling = Line.CreateBound(
+                    new XYZ(0, 1, 0),
+                    new XYZ(4, 1, 0));
+
+                var result = PolygonSplitter.SplitBestEffort(
+                    new List<CurveLoop> { outer },
+                    new List<Curve> { dangling, valid });
+
+                bool ok = result.Count == 2;
+                return ok
+                    ? "✓ Test6 PASS: dangling line skipped, valid line kept"
+                    : $"✗ Test6 FAIL: got {result.Count} pieces";
+            }
+            catch (Exception ex)
+            {
+                return $"✗ Test6 EXCEPTION: {ex.Message}";
             }
         }
 

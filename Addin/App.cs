@@ -31,8 +31,8 @@ namespace ALADIN
                 "ViewMenu",
                 "View",
                 "View Tools",
-                largeIcon: RibbonIcons.pant32,
-                 smallIcon: RibbonIcons.pant16);
+                largeIcon: RibbonIcons.GroupView32,
+                smallIcon: RibbonIcons.GroupView16);
 
             PulldownButton beamMenu =
                 RibbonHelper.AddPulldownButton(
@@ -40,8 +40,8 @@ namespace ALADIN
                     "BeamMenu",
                     "Beam",
                     "Beam Tools",
-                    largeIcon: RibbonIcons.pant32,
-    smallIcon: RibbonIcons.pant16);
+                    largeIcon: RibbonIcons.GroupBeam32,
+                    smallIcon: RibbonIcons.GroupBeam16);
 
             PulldownButton rebarMenu =
                 RibbonHelper.AddPulldownButton(
@@ -49,8 +49,8 @@ namespace ALADIN
                     "RebarMenu",
                     "Rebar",
                     "Rebar Tools",
-                     largeIcon: RibbonIcons.pant32,
-    smallIcon: RibbonIcons.pant16);
+                    largeIcon: RibbonIcons.GroupRebar32,
+                    smallIcon: RibbonIcons.GroupRebar16);
 
             PulldownButton floorMenu =
                 RibbonHelper.AddPulldownButton(
@@ -58,8 +58,8 @@ namespace ALADIN
                     "FloorMenu",
                     "Floor",
                     "Floor Tools",
-                     largeIcon: RibbonIcons.pant32,
-    smallIcon: RibbonIcons.pant16);
+                    largeIcon: RibbonIcons.GroupFloor32,
+                    smallIcon: RibbonIcons.GroupFloor16);
 
             PulldownButton groupMenu =
                 RibbonHelper.AddPulldownButton(
@@ -67,8 +67,17 @@ namespace ALADIN
                     "GroupMenu",
                     "Group",
                     "Group Tools",
-                     largeIcon: RibbonIcons.pant32,
-    smallIcon: RibbonIcons.pant16);
+                    largeIcon: RibbonIcons.GroupModel32,
+                    smallIcon: RibbonIcons.GroupModel16);
+
+            PulldownButton annotationMenu =
+                RibbonHelper.AddPulldownButton(
+                    panel,
+                    "AnnotationMenu",
+                    "Annotation",
+                    "Annotation Tools",
+                    largeIcon: RibbonIcons.GroupAnnotation32,
+                    smallIcon: RibbonIcons.GroupAnnotation16);
 
             foreach (RibbonButtonInfo button in GetButtons())
             {
@@ -103,7 +112,14 @@ namespace ALADIN
                         break;
                     case "View":
                         RibbonHelper.AddPushButton(
-                            groupMenu,
+                            ViewMenu,
+                            assemblyPath,
+                            button);
+                        break;
+
+                    case "Annotation":
+                        RibbonHelper.AddPushButton(
+                            annotationMenu,
                             assemblyPath,
                             button);
                         break;
@@ -221,6 +237,26 @@ namespace ALADIN
                     toolTip: "Slit Floor By Lines.",
                     smallIcon: RibbonIcons.CountRebar16,
                     largeIcon: RibbonIcons.CountRebar32),
+                new RibbonButtonInfo(
+                    group: "Floor",
+                    name: "ALADIN.SetFloorSpanDirectionByShortEdge",
+                    text: "Span By Short Edge",
+                    commandClass: typeof(SetFloorSpanDirectionByShortEdgeCommand).FullName,
+                    toolTip: "Đặt Span Direction của sàn Structural theo "
+                           + "phương kích thước tổng thể ngắn hơn của biên ngoài.",
+                    smallIcon: RibbonIcons.Floor16_blue,
+                    largeIcon: RibbonIcons.Floor32_blue),
+
+                new RibbonButtonInfo(
+                    group: "Floor",
+                    name: "ALADIN.JoinSelectedObjects",
+                    text: "Join Selected Objects",
+                    commandClass: typeof(JoinSelectedObjects).FullName,
+                    toolTip: "Join Geometry cho các đối tượng được chọn. "
+                           + "Chỉ kiểm tra các cặp có bounding box giao nhau.",
+                    smallIcon: RibbonIcons.Floor16,
+                    largeIcon: RibbonIcons.Floor32),
+
                  new RibbonButtonInfo(
                     group: "Floor",
                     name: "ALADIN.EditSlopeFloor",
@@ -254,7 +290,29 @@ namespace ALADIN
                     commandClass: typeof(SelectElementGroup).FullName,
                     toolTip: "Select all elements in the same group.",
                     smallIcon: RibbonIcons.SelectGroup16,
-                    largeIcon: RibbonIcons.SelectGroup32)
+                    largeIcon: RibbonIcons.SelectGroup32),
+
+                new RibbonButtonInfo(
+                    group: "Annotation",
+                    name: "ALADIN.FreezeLinkedTags",
+                    text: "Freeze Linked Tags",
+                    commandClass: typeof(
+                        FreezeLinkedTagsCommand).FullName,
+                    toolTip: "Tạo TextNote từ Tag và lưu vị trí, cao độ, "
+                           + "Family/Type của phần tử trong Link hoặc Bound Group.",
+                    smallIcon: RibbonIcons.GroupAnnotation16,
+                    largeIcon: RibbonIcons.GroupAnnotation32),
+
+                new RibbonButtonInfo(
+                    group: "Annotation",
+                    name: "ALADIN.CheckLinkedTagChanges",
+                    text: "Check Linked Tags",
+                    commandClass: typeof(
+                        CheckLinkedTagChangesCommand).FullName,
+                    toolTip: "Sau khi reload hoặc Bind bản mới, kiểm tra "
+                           + "Type, vị trí và cao độ. Text sai lệch sẽ đỏ.",
+                    smallIcon: RibbonIcons.GroupAnnotation16,
+                    largeIcon: RibbonIcons.GroupAnnotation32)
             };
         }
     }

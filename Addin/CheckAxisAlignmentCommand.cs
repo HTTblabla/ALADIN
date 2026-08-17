@@ -81,8 +81,13 @@ namespace ALADIN
 
                 // Idling để đồng bộ 2 chiều lựa chọn ⇄ cột Fix; huỷ khi đóng cửa sổ.
                 UIApplication uiApp = commandData.Application;
+           
                 uiApp.Idling += handler.OnIdling;
-                window.Closed += (s, e) => uiApp.Idling -= handler.OnIdling;
+                window.Closed += (s, e) =>
+                {
+                    uiApp.Idling -= handler.OnIdling;
+                    handler.Window = null;
+                };
 
                 window.Show(); // modeless — không chặn Revit
 

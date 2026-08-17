@@ -42,6 +42,7 @@ namespace ALADIN
         public void Execute(UIApplication app)
         {
             UIDocument uiDoc = app.ActiveUIDocument;
+
             if (uiDoc == null)
                 return;
 
@@ -55,24 +56,34 @@ namespace ALADIN
                 switch (job.Mode)
                 {
                     case AxisAlignmentMode.Scan:
-                    {
-                        List<AlignmentRow> found = RunScan(doc, job);
-                        SelectRows(uiDoc, found);
-                        if (Window != null)
-                            Window.Dispatcher.Invoke(() => Window.OnScanDone(found));
-                        break;
-                    }
+                        {
+                            List<AlignmentRow> found = RunScan(doc, job);
+                            SelectRows(uiDoc, found);
+
+                            AxisAlignmentWindow? window = Window;
+
+                            if (window != null && window.IsLoaded)
+                                window.OnScanDone(found);
+
+                            break;
+                        }
 
                     case AxisAlignmentMode.Fix:
-                    {
-                        int n = AxisAlignmentChecker.Fix(doc, job.FixRows);
-                        uiDoc.RefreshActiveView();
-                        List<AlignmentRow> afterFix = RunScan(doc, job);
-                        SelectRows(uiDoc, afterFix);
-                        if (Window != null)
-                            Window.Dispatcher.Invoke(() => Window.OnFixDone(n, afterFix));
-                        break;
-                    }
+                        {
+                            int n = AxisAlignmentChecker.Fix(doc, job.FixRows);
+
+                            uiDoc.RefreshActiveView();
+
+                            List<AlignmentRow> afterFix = RunScan(doc, job);
+                            SelectRows(uiDoc, afterFix);
+
+                            AxisAlignmentWindow? window = Window;
+
+                            if (window != null && window.IsLoaded)
+                                window.OnFixDone(n, afterFix);
+
+                            break;
+                        }
                 }
             }
         }

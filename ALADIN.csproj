@@ -34,8 +34,11 @@
     <RevitInstallDir>C:\Program Files\Autodesk\Revit $(RevitYear)</RevitInstallDir>
     <RevitApiPath>$(RevitInstallDir)\RevitAPI.dll</RevitApiPath>
     <RevitApiUiPath>$(RevitInstallDir)\RevitAPIUI.dll</RevitApiUiPath>
-	  <UserAddinDir>D:\HTT\TIN_ADDIN\_debug\$(RevitYear)</UserAddinDir>
-    <AddinManifestPath>$(UserAddinDir)\$(AssemblyName).addin</AddinManifestPath>
+    <InstallUserAddin Condition="'$(InstallUserAddin)' == ''">false</InstallUserAddin>
+    <RevitUserAddinsRoot Condition="'$(RevitUserAddinsRoot)' == ''">$(APPDATA)\Autodesk\Revit\Addins\$(RevitYear)</RevitUserAddinsRoot>
+    <RevitUserAddinDir>$(RevitUserAddinsRoot)\$(AssemblyName)</RevitUserAddinDir>
+    <InstalledAssemblyPath>$(RevitUserAddinDir)\$(AssemblyName).dll</InstalledAssemblyPath>
+    <AddinManifestPath>$(RevitUserAddinsRoot)\$(AssemblyName).addin</AddinManifestPath>
     <AddinFullClassName>$(RootNamespace).App</AddinFullClassName>
     <CommandFullClassName>$(RootNamespace).Command</CommandFullClassName>
     <AddinId>0F9F62E4-56E3-468A-9C48-0E4C13D357A1</AddinId>
@@ -99,7 +102,7 @@
     <AddinManifestLines Include="&lt;RevitAddIns&gt;" />
     <AddinManifestLines Include="  &lt;AddIn Type=&quot;Application&quot;&gt;" />
     <AddinManifestLines Include="    &lt;Name&gt;$(AssemblyName)&lt;/Name&gt;" />
-    <AddinManifestLines Include="    &lt;Assembly&gt;$(TargetPath)&lt;/Assembly&gt;" />
+    <AddinManifestLines Include="    &lt;Assembly&gt;$(InstalledAssemblyPath)&lt;/Assembly&gt;" />
     <AddinManifestLines Include="    &lt;AddInId&gt;$(AddinId)&lt;/AddInId&gt;" />
     <AddinManifestLines Include="    &lt;FullClassName&gt;$(AddinFullClassName)&lt;/FullClassName&gt;" />
     <AddinManifestLines Include="    &lt;VendorId&gt;$(VendorId)&lt;/VendorId&gt;" />
@@ -141,9 +144,24 @@
     </None>
   </ItemGroup>
 
-  <Target Name="WriteAddinManifest" AfterTargets="Build">
-    <MakeDir Directories="$(UserAddinDir)" />
+  <Target Name="InstallUserAddinFiles"
+          AfterTargets="Build"
+          Condition="'$(InstallUserAddin)' == 'true'">
+    <MakeDir Directories="$(RevitUserAddinsRoot);$(RevitUserAddinDir)" />
+    <ItemGroup>
+      <UserAddinFiles Include="$(TargetPath)" />
+      <UserAddinFiles Include="$(TargetDir)$(AssemblyName).pdb"
+                      Condition="Exists('$(TargetDir)$(AssemblyName).pdb')" />
+      <UserAddinFiles Include="$(TargetDir)$(AssemblyName).deps.json"
+                      Condition="Exists('$(TargetDir)$(AssemblyName).deps.json')" />
+      <UserAddinFiles Include="$(TargetDir)$(AssemblyName).runtimeconfig.json"
+                      Condition="Exists('$(TargetDir)$(AssemblyName).runtimeconfig.json')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(UserAddinFiles)"
+          DestinationFolder="$(RevitUserAddinDir)"
+          SkipUnchangedFiles="true" />
     <WriteLinesToFile File="$(AddinManifestPath)" Lines="@(AddinManifestLines)" Overwrite="true" Encoding="UTF-8" />
+    <Message Importance="high" Text="Installed add-in DLL: $(InstalledAssemblyPath)" />
     <Message Importance="high" Text="Installed add-in manifest: $(AddinManifestPath)" />
   </Target>
 </Project>

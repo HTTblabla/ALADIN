@@ -60,6 +60,17 @@ namespace ALADIN
             return dFeet * MmPerFoot;
         }
 
+        /// <summary>
+        /// Khoảng cách có dấu (feet, chưa đổi đơn vị) từ điểm P tới đường trục.
+        /// Dùng khi tính vector move để tránh vòng đổi mm→feet dư thừa (mỗi lần đổi đơn vị
+        /// là 1 lần làm tròn double, nên càng ít vòng đổi thì residual càng nhỏ).
+        /// </summary>
+        public double SignedDistanceFeet(XYZ p)
+        {
+            XYZ pp = new XYZ(p.X, p.Y, 0);
+            return (pp - Origin).DotProduct(Normal);
+        }
+
         /// <summary>Hướng eDir có song song với trục này không (trong ngưỡng góc).</summary>
         public bool IsParallel(XYZ eDir, double cosTol)
         {
@@ -105,9 +116,6 @@ namespace ALADIN
         // Ngưỡng góc coi là song song trục (~1 độ).
         private const double CosParallelTol = 0.9998477;
 
-        // Sai số (mm) dưới mức này coi như đã chuẩn (chống nhiễu số thực).
-        private const double CleanEpsMm = 1e-4;
-
         /// <summary>
         /// Làm tròn giá trị (mm):
         /// - Nếu step > 0: làm tròn về BỘI SỐ gần nhất của step (vd 10.614, step 0.5 → 10.5).
@@ -115,17 +123,17 @@ namespace ALADIN
         /// </summary>
         public static double RoundValue(double v, int decimals, double step)
         {
-            double r;
-            if (step > 1e-9)
-                r = Math.Round(v / step, MidpointRounding.AwayFromZero) * step;
-            else
-                r = Math.Round(v, decimals, MidpointRounding.AwayFromZero);
 
-            // Dọn nhiễu số thực.
-            return Math.Round(r, 6, MidpointRounding.AwayFromZero);
+            if (step > 1e-9)
+                return Math.Round(v / step, MidpointRounding.AwayFromZero) * step;
+
+            return Math.Round(v, decimals, MidpointRounding.AwayFromZero);
         }
 
-        private static string Fmt(double v) => v.ToString("0.####");
+        private static string Fmt(double v, int decimals)
+        {
+            return v.ToString("F" + decimals);
+        }
 
         /// <summary>
         /// Quét các cấu kiện trong view theo các category, trả về danh sách cấu kiện lệch.
@@ -184,6 +192,17 @@ namespace ALADIN
             return null;
         }
 
+        /// <summary>
+        /// Epsilon (mm) dưới mức này coi là nhiễu số thực (double residual từ đổi đơn vị
+        /// feet↔mm), không phải sai lệch thật — bỏ qua để tránh báo lệch vặt / lặp vô hạn.
+        /// </summary>
+        private static double CleanEps(int decimals, double step)
+        {
+            return step > 1e-9
+                ? step / 1000.0
+                : Math.Pow(10, -decimals) / 1000.0;
+        }
+
         private static AlignmentRow? EvaluateCurve(
             Element elem,
             LocationCurve lc,
@@ -215,14 +234,20 @@ namespace ALADIN
             if (axis == null)
                 return null; // cấu kiện xiên — bỏ qua
 
-            double curMm = axis.SignedDistanceMm(mid);
+            double curFeetExact = axis.SignedDistanceFeet(mid);
+            double curMm = curFeetExact * MmPerFoot;
             double tgtMm = RoundValue(curMm, decimals, step);
             double deltaMm = tgtMm - curMm;
 
-            if (Math.Abs(deltaMm) <= CleanEpsMm)
-                return null; // đã chuẩn
+            double cleanEps = CleanEps(decimals, step);
+            if (Math.Abs(deltaMm) <= cleanEps)
+                return null;
 
-            XYZ moveVec = axis.Normal * (deltaMm / MmPerFoot);
+            // Trừ thẳng trong feet (1 lần đổi đơn vị duy nhất cho target), thay vì
+            // đổi riêng deltaMm sang feet — bớt 1 vòng làm tròn, residual thấp nhất có thể.
+            double tgtFeetExact = tgtMm / MmPerFoot;
+            double deltaFeet = tgtFeetExact - curFeetExact;
+            XYZ moveVec = axis.Normal * deltaFeet;
 
             return new AlignmentRow
             {
@@ -230,7 +255,7 @@ namespace ALADIN
                 IdText = elem.Id.ToString(),
                 Category = catName,
                 AxisLabel = axis.Name,
-                Detail = $"{curMm:F4} → {Fmt(tgtMm)} mm",
+                Detail = $"{curMm.ToString($"F{decimals}")} → {Fmt(tgtMm, decimals)} mm",
                 DeltaMm = Math.Abs(deltaMm),
                 MoveVecFeet = moveVec
             };
@@ -247,29 +272,35 @@ namespace ALADIN
         {
             XYZ p = lp.Point;
 
-            double curX = axisX.SignedDistanceMm(p);
+            double curXFeetExact = axisX.SignedDistanceFeet(p);
+            double curX = curXFeetExact * MmPerFoot;
             double tgtX = RoundValue(curX, decimals, step);
             double deltaX = tgtX - curX;
 
-            double curY = axisY.SignedDistanceMm(p);
+            double curYFeetExact = axisY.SignedDistanceFeet(p);
+            double curY = curYFeetExact * MmPerFoot;
             double tgtY = RoundValue(curY, decimals, step);
             double deltaY = tgtY - curY;
 
-            bool offX = Math.Abs(deltaX) > CleanEpsMm;
-            bool offY = Math.Abs(deltaY) > CleanEpsMm;
+            double cleanEps = CleanEps(decimals, step);
+
+            bool offX = Math.Abs(deltaX) > cleanEps;
+            bool offY = Math.Abs(deltaY) > cleanEps;
 
             if (!offX && !offY)
                 return null;
 
+            double tgtXFeetExact = tgtX / MmPerFoot;
+            double tgtYFeetExact = tgtY / MmPerFoot;
             XYZ moveVec =
-                axisX.Normal * (deltaX / MmPerFoot) +
-                axisY.Normal * (deltaY / MmPerFoot);
+                axisX.Normal * (tgtXFeetExact - curXFeetExact) +
+                axisY.Normal * (tgtYFeetExact - curYFeetExact);
 
             List<string> parts = new List<string>();
             if (offX)
-                parts.Add($"{axisX.Name}: {curX:F4}→{Fmt(tgtX)}");
+                parts.Add($"{axisX.Name}: {curX.ToString($"F{decimals}")}→{Fmt(tgtX, decimals)}");
             if (offY)
-                parts.Add($"{axisY.Name}: {curY:F4}→{Fmt(tgtY)}");
+                parts.Add($"{axisY.Name}: {curY.ToString($"F{decimals}")}→{Fmt(tgtY, decimals)}");
 
             return new AlignmentRow
             {
