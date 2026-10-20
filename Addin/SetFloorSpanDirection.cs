@@ -74,7 +74,7 @@ namespace ALADIN
 
                 foreach (Floor floor in floors)
                 {
-                    string floorTag = $"Floor {floor.Id.Value}";
+                    string floorTag = $"Floor {floor.Id.IntegerValue}";
 
                     if (!IsStructuralFloor(floor))
                     {
