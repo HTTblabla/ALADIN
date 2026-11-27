@@ -80,8 +80,7 @@ namespace ALADIN
                 {
                     if (hasArrow)
                     {
-                        EditExistingArrow(doc, tgt, snap);
-                        EditExistingArrow(doc, tgt, snap);
+                        ApplyArrowTwoPass(doc, tgt, snap);
                         edited++;
                     }
                     else
@@ -110,8 +109,7 @@ namespace ALADIN
                                     $"Recreate Floor transaction ended with status {status}.");
                             }
                         }
-                        EditExistingArrow(doc, tgt, snap);
-                        EditExistingArrow(doc, tgt, snap);
+                        ApplyArrowTwoPass(doc, tgt, snap);
                         recreated++;
                     }
                 }
@@ -136,6 +134,14 @@ namespace ALADIN
             if (failed > 0) resultMsg += $"\n⚠ Lỗi: {failed} sàn\n" + string.Join("\n", errs);
             TaskDialog.Show("Sync Floor Slope — Hoàn tất", resultMsg);
             return Result.Succeeded;
+        }
+
+        // Chạy 2 lượt có chủ đích (giữ nguyên hành vi cũ): lượt 1 đưa arrow về đúng
+        // vị trí/tham số, lượt 2 chốt lại các giá trị Revit có thể reset sau khi rebuild.
+        private void ApplyArrowTwoPass(Document doc, Floor floor, SlopeArrowSnapshot snap)
+        {
+            EditExistingArrow(doc, floor, snap);
+            EditExistingArrow(doc, floor, snap);
         }
 
         private void EditExistingArrow(Document doc, Floor floor, SlopeArrowSnapshot snap)
@@ -283,12 +289,15 @@ namespace ALADIN
         private static bool IsPointOnBoundary(XYZ point, IList<CurveLoop> loops)
         {
             const double tol = 1.0 / 304.8;
-            XYZ pointFlat = new XYZ(point.X, point.Y, 0);
 
             foreach (CurveLoop loop in loops)
             {
                 foreach (Curve curve in loop)
                 {
+                    // Đưa điểm về cùng cao độ với curve để chỉ so khoảng cách trong mặt bằng.
+                    double z = curve.GetEndPoint(0).Z;
+                    XYZ pointFlat = new XYZ(point.X, point.Y, z);
+
                     try
                     {
                         IntersectionResult result = curve.Project(pointFlat);
@@ -297,8 +306,8 @@ namespace ALADIN
                     }
                     catch { }
 
-                    XYZ p0 = new XYZ(curve.GetEndPoint(0).X, curve.GetEndPoint(0).Y, 0);
-                    XYZ p1 = new XYZ(curve.GetEndPoint(1).X, curve.GetEndPoint(1).Y, 0);
+                    XYZ p0 = new XYZ(curve.GetEndPoint(0).X, curve.GetEndPoint(0).Y, z);
+                    XYZ p1 = new XYZ(curve.GetEndPoint(1).X, curve.GetEndPoint(1).Y, z);
                     if (pointFlat.DistanceTo(p0) < tol || pointFlat.DistanceTo(p1) < tol)
                         return true;
                 }
@@ -400,52 +409,6 @@ namespace ALADIN
                 // đầu tiên (do Level at Head thay đổi); set lại lần 2.
                 SetParam(arrow, BuiltInParameter.SLOPE_END_HEIGHT, snap.HeadHeightOffset);
                 doc.Regenerate();
-            }
-        }
-
-        /// <summary>
-        /// Dump toàn bộ parameter của element ra TaskDialog: tên hiển thị,
-        /// tên BuiltInParameter enum (nếu có), StorageType, và giá trị. TEMP DEBUG.
-        /// </summary>
-        private static void DumpParams(Element el)
-        {
-            var lines = new List<string>();
-            lines.Add($"Element Id: {el.Id.IntegerValue}");
-            lines.Add($"Category: {el.Category?.Name}");
-            lines.Add("----------------------------------------");
-
-            foreach (Parameter p in el.Parameters)
-            {
-                string bip = "—";
-                if (p.Definition is InternalDefinition idef)
-                {
-                    try { bip = idef.BuiltInParameter.ToString(); }
-                    catch { bip = "—"; }
-                }
-
-                string val;
-                try
-                {
-                    switch (p.StorageType)
-                    {
-                        case StorageType.Double: val = p.AsDouble().ToString("F4"); break;
-                        case StorageType.Integer: val = p.AsInteger().ToString(); break;
-                        case StorageType.String: val = p.AsString(); break;
-                        case StorageType.ElementId: val = p.AsElementId()?.IntegerValue.ToString(); break;
-                        default: val = "?"; break;
-                    }
-                }
-                catch { val = "<err>"; }
-
-                lines.Add($"{p.Definition.Name} | BIP={bip} | {p.StorageType} | = {val}");
-            }
-
-            const int chunkSize = 1800;
-            string full = string.Join("\n", lines);
-            for (int i = 0; i < full.Length; i += chunkSize)
-            {
-                string chunk = full.Substring(i, Math.Min(chunkSize, full.Length - i));
-                TaskDialog.Show("PARAM DUMP (after SetArrowParams)", chunk);
             }
         }
 
