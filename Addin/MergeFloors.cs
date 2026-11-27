@@ -143,7 +143,8 @@ namespace ALADIN
                 return Result.Failed;
             }
 
-            string resultMsg = $"✅ Đã gộp {mergedFloors.Count} sàn vào Floor {baseFloor.Id.IntegerValue} (giữ nguyên Id, Type, Level).";
+            string resultMsg = $"✅ Đã gộp {mergedFloors.Count} sàn vào Floor {baseFloor.Id.IntegerValue} " +
+                "(giữ nguyên Id, Type, Level và Span Direction của sàn gốc).";
             if (skippedFloors.Count > 0)
                 resultMsg += "\n\n⚠ Bỏ qua (không chạm biên, vẫn giữ nguyên):\n" +
                     string.Join(", ", skippedFloors.Select(f => f.Id.IntegerValue));
@@ -152,8 +153,16 @@ namespace ALADIN
         }
 
         /// <summary>
-        /// Xóa toàn bộ đường biên (boundary) hiện tại của sàn giữ ID và vẽ lại theo mergedLoopsFlat
-        /// (đang phẳng ở Z=0). Slope arrow của sàn giữ ID được giữ nguyên, không đụng tới.
+        /// Xóa đúng các curve thuộc Sketch.Profile hiện tại và vẽ lại theo
+        /// mergedLoopsFlat (đang phẳng ở Z=0).
+        ///
+        /// Các sketch curve đặc biệt không thuộc Profile được giữ nguyên:
+        /// - slope arrow;
+        /// - span direction độc lập, có thể nằm giữa sàn và không trùng cạnh.
+        ///
+        /// Góc span của sàn gốc cũng được chụp trước khi sửa và đặt lại sau khi
+        /// vẽ biên, nên trường hợp span từng gắn với một cạnh biên vẫn giữ đúng
+        /// phương khi cạnh cũ bị thay thế.
         /// </summary>
         private void ApplyMergedBoundary(Document doc, Floor baseFloor, IList<CurveLoop> mergedLoopsFlat)
         {
@@ -163,20 +172,48 @@ namespace ALADIN
 
             SketchPlane sp = sketch.SketchPlane;
             double sketchZ = sp.GetPlane().Origin.Z;
+            double? originalSpanAngle = TryGetSpanDirectionAngle(baseFloor);
+
+            // Revit kiểm tra span direction NGAY KHI commit Edit Boundary.
+            // Nếu span gốc đang dùng một boundary curve, curve đó sắp bị xóa.
+            // Phải tạo một span độc lập hợp lệ trước khi mở SketchEditScope;
+            // đặt lại span sau khi Finish là quá muộn.
+            if (originalSpanAngle.HasValue)
+                EnsureIndependentSpanBeforeBoundaryEdit(
+                    doc,
+                    baseFloor,
+                    sketch,
+                    originalSpanAngle.Value);
 
             // Đưa loop gộp (đang ở Z=0) lên đúng cao độ mặt phẳng sketch của sàn giữ ID.
             IList<CurveLoop> mergedLoops = TranslateLoops(mergedLoopsFlat, new XYZ(0, 0, sketchZ));
 
-            // Lưu ý: ModelCurve chỉ tồn tại ở tầng API, không phải type filter được ở tầng native.
-            // Phải filter bằng CurveElement (lớp cha) rồi cast/loại xuống ModelCurve sau,
-            // nếu không sẽ bị ArgumentException "exists in the API, but not in Revit's native object model".
-            List<ModelCurve> allCurves = baseFloor.GetDependentElements(new ElementClassFilter(typeof(CurveElement)))
+            // Sketch.GetAllElements() lấy cả boundary, slope arrow và span line.
+            // Không thể xóa tất cả ModelCurve vì span direction có thể là một
+            // đường độc lập không xuất hiện trong Sketch.Profile.
+            List<ModelCurve> allCurves = sketch.GetAllElements()
                 .Select(id => doc.GetElement(id) as ModelCurve)
                 .Where(mc => mc != null)
                 .ToList();
 
-            // Chỉ xóa các đường biên, KHÔNG đụng tới slope arrow (nếu có).
-            List<ModelCurve> boundaryCurves = allCurves.Where(mc => !IsSlopeArrowCurve(mc)).ToList();
+            List<Curve> profileCurves = new List<Curve>();
+            foreach (CurveArray curveArray in sketch.Profile)
+                foreach (Curve curve in curveArray)
+                    profileCurves.Add(curve);
+
+            // Map từng curve trong Sketch.Profile về đúng ModelCurve của nó.
+            // Những ModelCurve không được map là curve đặc biệt và phải giữ lại.
+            List<ModelCurve> boundaryCurves = MatchProfileModelCurves(
+                profileCurves,
+                allCurves.Where(mc => !IsSlopeArrowCurve(mc)).ToList());
+
+            if (originalSpanAngle.HasValue &&
+                !HasIndependentSpanCurve(allCurves, boundaryCurves))
+            {
+                throw new InvalidOperationException(
+                    "Không tạo được Span Direction độc lập trước khi sửa biên. " +
+                    "Merge đã dừng trước Edit Boundary.");
+            }
 
             var ses = new SketchEditScope(doc, "Mở rộng biên sàn (Merge)");
             bool started = false;
@@ -214,6 +251,20 @@ namespace ALADIN
 
                 ses.Commit(new NoAbortFailureHandler());
                 committed = true;
+
+                // Trong suốt Edit Boundary đã luôn có một span độc lập hợp lệ.
+                // Bây giờ mới trả nó về đúng góc gốc trong transaction riêng.
+                if (originalSpanAngle.HasValue)
+                {
+                    using (var tx = new Transaction(
+                        doc,
+                        "Restore Original Floor Span Direction"))
+                    {
+                        tx.Start();
+                        baseFloor.SpanDirectionAngle = originalSpanAngle.Value;
+                        tx.Commit();
+                    }
+                }
             }
             finally
             {
@@ -221,6 +272,209 @@ namespace ALADIN
                 {
                     try { ses.Cancel(); } catch { /* best-effort */ }
                 }
+            }
+        }
+
+        private void EnsureIndependentSpanBeforeBoundaryEdit(
+            Document doc,
+            Floor floor,
+            Sketch sketch,
+            double originalAngle)
+        {
+            List<ModelCurve> allCurves = GetSketchModelCurves(doc, sketch);
+            List<Curve> profileCurves = GetSketchProfileCurves(sketch);
+            List<ModelCurve> boundaryCurves = MatchProfileModelCurves(
+                profileCurves,
+                allCurves.Where(mc => !IsSlopeArrowCurve(mc)).ToList());
+
+            // Span type B đã tồn tại: giữ nguyên geometry/ElementId của nó.
+            if (HasIndependentSpanCurve(allCurves, boundaryCurves))
+                return;
+
+            // Span type A đang dùng một boundary curve. Đổi tạm sang một góc
+            // không song song với bất kỳ cạnh thẳng nào; Revit sẽ tạo span
+            // direction độc lập trong Floor Sketch. Đây phải là Transaction
+            // riêng hoàn tất TRƯỚC SketchEditScope, không phải SubTransaction.
+            double temporaryAngle = FindNonBoundarySpanAngle(
+                profileCurves,
+                originalAngle);
+
+            using (var transaction = new Transaction(
+                doc,
+                "Prepare Independent Floor Span Direction"))
+            {
+                transaction.Start();
+                floor.SpanDirectionAngle = temporaryAngle;
+                transaction.Commit();
+            }
+
+            allCurves = GetSketchModelCurves(doc, sketch);
+            profileCurves = GetSketchProfileCurves(sketch);
+            boundaryCurves = MatchProfileModelCurves(
+                profileCurves,
+                allCurves.Where(mc => !IsSlopeArrowCurve(mc)).ToList());
+
+            if (!HasIndependentSpanCurve(allCurves, boundaryCurves))
+            {
+                throw new InvalidOperationException(
+                    "Revit không tạo được Span Direction độc lập. " +
+                    "Merge đã dừng trước khi mở Edit Boundary.");
+            }
+        }
+
+        private List<ModelCurve> GetSketchModelCurves(
+            Document doc,
+            Sketch sketch)
+        {
+            return sketch.GetAllElements()
+                .Select(id => doc.GetElement(id) as ModelCurve)
+                .Where(modelCurve => modelCurve != null)
+                .ToList();
+        }
+
+        private List<Curve> GetSketchProfileCurves(Sketch sketch)
+        {
+            var curves = new List<Curve>();
+            foreach (CurveArray curveArray in sketch.Profile)
+                foreach (Curve curve in curveArray)
+                    curves.Add(curve);
+            return curves;
+        }
+
+        private bool HasIndependentSpanCurve(
+            IList<ModelCurve> allCurves,
+            IList<ModelCurve> boundaryCurves)
+        {
+            return allCurves.Any(
+                curve =>
+                    !IsSlopeArrowCurve(curve) &&
+                    !boundaryCurves.Any(boundary => boundary.Id == curve.Id));
+        }
+
+        private double FindNonBoundarySpanAngle(
+            IList<Curve> profileCurves,
+            double originalAngle)
+        {
+            // Dùng các bước góc không tròn để tránh vô tình trùng phương với
+            // cạnh sàn. Chỉ cần một góc tạm; góc gốc được khôi phục sau merge.
+            double[] offsets =
+            {
+                Math.PI / 7.0,
+                Math.PI / 11.0,
+                Math.PI / 13.0,
+                Math.PI / 17.0,
+                Math.PI / 19.0
+            };
+
+            foreach (double offset in offsets)
+            {
+                double candidate = NormalizeAxisAngle(originalAngle + offset);
+                if (!IsParallelToAnyProfileLine(candidate, profileCurves))
+                    return candidate;
+            }
+
+            // Trường hợp biên có rất nhiều phương: quét các góc từ 1° đến 179°.
+            for (int degree = 1; degree < 180; degree++)
+            {
+                double candidate = degree * Math.PI / 180.0;
+                if (!IsParallelToAnyProfileLine(candidate, profileCurves))
+                    return candidate;
+            }
+
+            throw new InvalidOperationException(
+                "Không tìm được góc tạm để tạo Span Direction độc lập.");
+        }
+
+        private bool IsParallelToAnyProfileLine(
+            double angle,
+            IEnumerable<Curve> profileCurves)
+        {
+            const double angleTolerance = Math.PI / 1800.0; // 0.1°
+
+            foreach (Line line in profileCurves.OfType<Line>())
+            {
+                XYZ direction =
+                    line.GetEndPoint(1) -
+                    line.GetEndPoint(0);
+                double lineAngle = NormalizeAxisAngle(
+                    Math.Atan2(direction.Y, direction.X));
+                double difference = Math.Abs(angle - lineAngle);
+                difference = Math.Min(difference, Math.PI - difference);
+
+                if (difference <= angleTolerance)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private double NormalizeAxisAngle(double angle)
+        {
+            while (angle < 0) angle += Math.PI;
+            while (angle >= Math.PI) angle -= Math.PI;
+            return angle;
+        }
+
+        private List<ModelCurve> MatchProfileModelCurves(
+            IList<Curve> profileCurves,
+            IList<ModelCurve> candidates)
+        {
+            var available = new List<ModelCurve>(candidates);
+            var matches = new List<ModelCurve>();
+
+            foreach (Curve profileCurve in profileCurves)
+            {
+                ModelCurve match = available.FirstOrDefault(
+                    modelCurve => CurvesHaveSameGeometry(
+                        modelCurve.GeometryCurve,
+                        profileCurve));
+
+                if (match == null)
+                {
+                    throw new InvalidOperationException(
+                        "Không nhận diện đủ các đường biên trong Floor Sketch. " +
+                        "Merge đã dừng để không xóa nhầm Span Direction.");
+                }
+
+                matches.Add(match);
+                available.Remove(match);
+            }
+
+            return matches;
+        }
+
+        private bool CurvesHaveSameGeometry(Curve first, Curve second)
+        {
+            if (first == null || second == null) return false;
+
+            const double tolerance = 1e-6;
+            double[] parameters = { 0.0, 0.25, 0.5, 0.75, 1.0 };
+
+            bool sameDirection = true;
+            bool reverseDirection = true;
+
+            foreach (double parameter in parameters)
+            {
+                XYZ point = first.Evaluate(parameter, true);
+                if (point.DistanceTo(second.Evaluate(parameter, true)) > tolerance)
+                    sameDirection = false;
+                if (point.DistanceTo(second.Evaluate(1.0 - parameter, true)) > tolerance)
+                    reverseDirection = false;
+            }
+
+            return sameDirection || reverseDirection;
+        }
+
+        private double? TryGetSpanDirectionAngle(Floor floor)
+        {
+            try
+            {
+                return floor.SpanDirectionAngle;
+            }
+            catch
+            {
+                // Floor non-structural không có SpanDirectionAngle.
+                return null;
             }
         }
 

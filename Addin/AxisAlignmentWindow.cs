@@ -155,7 +155,7 @@ namespace ALADIN
             btnUncheckAll.Click += (s, e) => SetAllFix(false);
             var btnFix = new Button { Content = "AutoFix", Width = 100, Height = 28, Margin = new Thickness(0, 0, 8, 0), FontWeight = FontWeights.Bold };
             btnFix.Click += (s, e) => RunFix();
-            var btnClose = new Button { Content = "Đóng", Width = 70, Height = 28, IsCancel = true };
+            var btnClose = new Button { Content = "Đóng", Width = 70, Height = 28 };
             btnClose.Click += (s, e) => Close();
 
             buttons.Children.Add(btnCheckAll);
@@ -309,23 +309,31 @@ namespace ALADIN
 
         public void OnScanDone(List<AlignmentRow> rows)
         {
+            if (!IsLoaded)
+                return;
+
             _suppressSync = true;
+
             _rows.Clear();
+
             foreach (AlignmentRow r in rows)
                 _rows.Add(r);
+
             _suppressSync = false;
 
-            // Handler đã chọn các cấu kiện lệch trên model; đặt baseline khớp để tránh đồng bộ nhầm.
             ResetSyncBaseline(rows);
 
             _status.Text = rows.Count == 0
                 ? "Không tìm thấy cấu kiện lệch trục. 🎉"
                 : $"Tìm thấy {rows.Count} cấu kiện lệch trục — đã chọn trên model.";
         }
-
         public void OnFixDone(int fixedCount, List<AlignmentRow> remaining)
         {
+            if (!IsLoaded)
+                return;
+
             OnScanDone(remaining);
+
             _status.Text = remaining.Count == 0
                 ? $"Đã fix {fixedCount} cấu kiện. Không còn cấu kiện lệch. 🎉"
                 : $"Đã fix {fixedCount} cấu kiện. Còn {remaining.Count} cấu kiện lệch.";

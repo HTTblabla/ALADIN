@@ -4,6 +4,20 @@
     {//Group Pant
         public const string pant16 = "ALADIN.Resources.pants.pant16.png";
         public const string pant32 = "ALADIN.Resources.pants.pant32.png";
+
+        public const string GroupView16 = "ALADIN.Resources.pants.pant16.png";
+        public const string GroupView32 = "ALADIN.Resources.pants.pant32.png";
+        public const string GroupBeam16 = "ALADIN.Resources.pants.blue_16.png";
+        public const string GroupBeam32 = "ALADIN.Resources.pants.blue_32.png";
+        public const string GroupRebar16 = "ALADIN.Resources.pants.yellow_16.png";
+        public const string GroupRebar32 = "ALADIN.Resources.pants.yellow_32.png";
+        public const string GroupFloor16 = "ALADIN.Resources.pants.red_16.png";
+        public const string GroupFloor32 = "ALADIN.Resources.pants.red_32.png";
+        public const string GroupModel16 = "ALADIN.Resources.pants.green_16.png";
+        public const string GroupModel32 = "ALADIN.Resources.pants.green_32.png";
+        public const string GroupAnnotation16 = "ALADIN.Resources.pants.pink_16.png";
+        public const string GroupAnnotation32 = "ALADIN.Resources.pants.pink_32.png";
+
         public const string CountRebar16 = "ALADIN.Resources.pants.yellow_16.png";
         public const string CountRebar32 = "ALADIN.Resources.pants.yellow_32.png";
 

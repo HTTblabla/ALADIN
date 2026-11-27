@@ -21,6 +21,7 @@ namespace ALADIN
         private const double CoaxialToleranceFeet = 5.0 / 304.8;  // 5 mm — khoảng cách 2 trục
         private const double CoaxialAngleTolerance = 0.001;       // ~0.06° — song song
         private const double MinSegmentLen = 1.0 / 304.8;         // 1 mm — lọc nhiễu
+        private const double HookInLapTol = 5.0 / 304.8;          // 5 mm — hook coi như "nằm trong đoạn lap"
 
         public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
         {
@@ -341,11 +342,15 @@ namespace ALADIN
             Dictionary<ElementId, string> result = new Dictionary<ElementId, string>();
             if (rebars == null || rebars.Count == 0) return result;
 
-            // Cache segment thẳng (BOUND) của từng cây
+            // Cache segment thẳng (BOUND) + toạ độ đầu-hook của từng cây
             Dictionary<ElementId, List<Line>> segCache = new Dictionary<ElementId, List<Line>>();
+            Dictionary<ElementId, List<XYZ>> hookCache = new Dictionary<ElementId, List<XYZ>>();
             foreach (Rebar r in rebars)
                 if (!segCache.ContainsKey(r.Id))
+                {
                     segCache[r.Id] = GetAllStraightSegments(r);
+                    hookCache[r.Id] = GetHookPoints(r);
+                }
 
             // Union-Find để gom chuỗi
             Dictionary<ElementId, ElementId> parent = new Dictionary<ElementId, ElementId>();
@@ -372,13 +377,14 @@ namespace ALADIN
             {
                 List<Line> segI = segCache[list[i].Id];
                 if (segI.Count == 0) continue;
+                List<XYZ> hookI = hookCache[list[i].Id];
                 for (int j = i + 1; j < list.Count; j++)
                 {
                     List<Line> segJ = segCache[list[j].Id];
                     if (segJ.Count == 0) continue;
 
-                    bool connected = segI.Any(cs =>
-                        segJ.Any(ca => AreCoaxial(cs, ca) && DoSegmentsOverlap(cs, ca)));
+                    // Lap THẬT: đồng trục + hình chiếu giao nhau + KHÔNG có hook trong đoạn lap
+                    bool connected = IsRealLap(segI, hookI, segJ, hookCache[list[j].Id]);
 
                     if (connected) union(list[i].Id, list[j].Id);
                 }
@@ -501,6 +507,84 @@ namespace ALADIN
             double t2min = Math.Min(t2a, t2b);
             double t2max = Math.Max(t2a, t2b);
             return t1min <= t2max && t2min <= t1max;
+        }
+
+        /// <summary>
+        /// 2 rebar lap THẬT khi tồn tại ÍT NHẤT một cặp segment: đồng trục + hình chiếu
+        /// giao nhau, VÀ không có đầu-hook nào (của cả 2 thanh) rơi vào đúng đoạn lap.
+        /// Hook trong đoạn lap ⇒ thanh kết thúc bằng hook ngay chỗ chồng ⇒ lap giả (2 cây
+        /// ở 2 dầm kế nhau vô tình chạm) ⇒ bỏ.
+        /// </summary>
+        private static bool IsRealLap(
+            List<Line> segsA, List<XYZ> hooksA,
+            List<Line> segsB, List<XYZ> hooksB)
+        {
+            if (segsA == null || segsB == null) return false;
+
+            foreach (Line sa in segsA)
+                foreach (Line sb in segsB)
+                {
+                    if (!AreCoaxial(sa, sb) || !DoSegmentsOverlap(sa, sb)) continue;
+
+                    GetOverlapInterval(sa, sb, out double oMin, out double oMax);
+
+                    // Hook của A HOẶC B nằm trong đoạn lap ⇒ lap giả, bỏ cặp này
+                    if (HasHookInInterval(sa, hooksA, oMin, oMax) ||
+                        HasHookInInterval(sa, hooksB, oMin, oMax))
+                        continue;
+
+                    return true;   // cặp segment lap THẬT
+                }
+
+            return false;
+        }
+
+        /// <summary>Khoảng giao (đoạn lap) của 2 segment, theo tham số t trên trục seg1.</summary>
+        private static void GetOverlapInterval(Line seg1, Line seg2, out double oMin, out double oMax)
+        {
+            XYZ dir = seg1.Direction;
+            XYZ origin = seg1.GetEndPoint(0);
+            double t2a = (seg2.GetEndPoint(0) - origin).DotProduct(dir);
+            double t2b = (seg2.GetEndPoint(1) - origin).DotProduct(dir);
+            oMin = Math.Max(0.0, Math.Min(t2a, t2b));
+            oMax = Math.Min(seg1.Length, Math.Max(t2a, t2b));
+        }
+
+        /// <summary>Có điểm hook nào chiếu lên trục axisSeg rơi vào [oMin, oMax] (±HookInLapTol)?</summary>
+        private static bool HasHookInInterval(Line axisSeg, List<XYZ> hookPoints, double oMin, double oMax)
+        {
+            if (hookPoints == null || hookPoints.Count == 0) return false;
+
+            XYZ dir = axisSeg.Direction;
+            XYZ origin = axisSeg.GetEndPoint(0);
+            foreach (XYZ p in hookPoints)
+            {
+                double t = (p - origin).DotProduct(dir);
+                if (t >= oMin - HookInLapTol && t <= oMax + HookInLapTol) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Toạ độ đầu mút CÓ hook của thanh (0, 1 hoặc 2 điểm). Đầu mút lấy từ driving
+        /// curves (end0 ↔ hook idx 0, end1 ↔ hook idx 1); chỉ thêm khi đầu đó có gán hook.
+        /// </summary>
+        private static List<XYZ> GetHookPoints(Rebar rebar)
+        {
+            List<XYZ> pts = new List<XYZ>();
+            try
+            {
+                IList<Curve> curves = rebar.GetShapeDrivenAccessor().ComputeDrivingCurves();
+                if (curves == null || curves.Count == 0) return pts;
+
+                if (rebar.GetHookTypeId(0) != ElementId.InvalidElementId)
+                    pts.Add(curves.First().GetEndPoint(0));
+                if (rebar.GetHookTypeId(1) != ElementId.InvalidElementId)
+                    pts.Add(curves.Last().GetEndPoint(1));
+            }
+            catch { /* thanh không shape-driven / không đọc được ⇒ coi như không hook */ }
+
+            return pts;
         }
 
         private static List<RebarDescriptor> BuildSupportDescriptors(IEnumerable<Rebar> rebars)

@@ -34,6 +34,8 @@ namespace ALADIN
     [Regeneration(RegenerationOption.Manual)]
     public class SplitFloorByLinesCommand : IExternalCommand
     {
+        private const string ToolVersion = "v5.6-concave";
+
         // 5 mm — dịch arrow endpoint ra khỏi boundary để Revit không báo lỗi
         private const double ShiftDistanceFeet = 5.0 / 304.8;
 
@@ -164,8 +166,15 @@ namespace ALADIN
                                 continue;
                             }
 
-                            // ── STEP 4: Flatten cut curves về Z của element này
-                            double floorZ = GetFloorElevation(floor, doc);
+                            // ── STEP 4: Flatten cut curves về Z của floor này ──
+                            // Sketch.Profile có thể trả curve trên sketch plane
+                            // với Z khác Level + Height Offset (đặc biệt Revit 2025).
+                            // Curve.Intersect làm việc trong 3D, nên cut curves phải
+                            // được đưa về đúng Z thực tế của profile, không dùng Z
+                            // suy ra từ parameter của Floor.
+                            double floorZ = GetProfileElevation(
+                                floorLoops,
+                                GetFloorElevation(floor, doc));
                             var flatCutCurves = cutCurves
                                 .Select(c => FlattenCurveToZ(c, floorZ))
                                 .ToList();
@@ -174,7 +183,8 @@ namespace ALADIN
                             List<(CurveLoop outer, List<CurveLoop> holes)> pieces;
                             try
                             {
-                                pieces = PolygonSplitter.Split(floorLoops, flatCutCurves);
+                                pieces = PolygonSplitter.SplitBestEffort(
+                                    floorLoops, flatCutCurves);
                             }
                             catch (Exception ex)
                             {
@@ -186,9 +196,13 @@ namespace ALADIN
 
                             if (pieces.Count <= 1)
                             {
-                                skipped.Add(pieces.Count == 0
-                                    ? $"{floorTag}: không tạo được piece nào (đường cắt không cắt qua)."
-                                    : $"{floorTag}: chỉ tạo được 1 piece (đường cắt không chia được).");
+                                string reason = pieces.Count == 0
+                                    ? $"{floorTag}: không tạo được piece nào (đường cắt không cắt qua sàn này)."
+                                    : $"{floorTag}: chỉ tạo được 1 piece (đường cắt không chia sàn này).";
+
+                                string diagnostics = PolygonSplitter.BuildDiagnostics(
+                                    floorLoops, flatCutCurves);
+                                skipped.Add(reason + Environment.NewLine + diagnostics);
                                 continue;
                             }
 
@@ -232,7 +246,9 @@ namespace ALADIN
                     foreach (var s in skipped) summary.AppendLine("  • " + s);
                 }
 
-                TaskDialog.Show("Split — Kết quả", summary.ToString());
+                TaskDialog.Show(
+                    $"SplitFloor — Kết quả — {ToolVersion}",
+                    summary.ToString());
 
                 return succeeded.Count > 0 ? Result.Succeeded : Result.Failed;
             }
@@ -631,7 +647,7 @@ namespace ALADIN
         }
 
         // ════════════════════════════════════════════════════════════════════
-        //  Lọc pieces
+        //  Lọc pieces — chỉ giữ những piece có một điểm bên trong nằm trong boundary gốc
         // ════════════════════════════════════════════════════════════════════
 
         private static List<(CurveLoop outer, List<CurveLoop> holes)> FilterPiecesInsideOriginal(
@@ -646,14 +662,108 @@ namespace ALADIN
             var result = new List<(CurveLoop outer, List<CurveLoop> holes)>();
             foreach (var piece in pieces)
             {
-                XYZ centroid = GetLoopCentroid(piece.outer);
-                if (centroid == null) continue;
-                if (!IsPointInsideLoop(centroid, originalOuter)) continue;
-                if (originalHoles.Any(h => IsPointInsideLoop(centroid, h))) continue;
+                // Không dùng trung bình các đỉnh ở đây. Với polygon lõm (L/U),
+                // điểm trung bình có thể nằm ngoài chính piece và làm lọc nhầm
+                // một kết quả cắt hợp lệ.
+                XYZ interiorPoint = FindInteriorPoint(piece.outer, piece.holes);
+
+                // Bộ lọc này chỉ là lớp bảo vệ cuối. Nếu không tìm được điểm
+                // kiểm tra đáng tin cậy thì giữ piece, không xóa nhầm.
+                if (interiorPoint == null)
+                {
+                    result.Add(piece);
+                    continue;
+                }
+
+                if (!IsPointInsideLoop(interiorPoint, originalOuter)) continue;
+                if (originalHoles.Any(h => IsPointInsideLoop(interiorPoint, h))) continue;
                 result.Add(piece);
             }
 
             return result.Count > 0 ? result : pieces;
+        }
+
+        /// <summary>
+        /// Tìm một điểm đã được kiểm tra thực sự nằm trong outer và ngoài holes.
+        /// Với mỗi đoạn biên, thử dịch midpoint một khoảng nhỏ về cả hai phía.
+        /// Một phía của biên polygon hợp lệ luôn là phía trong; kiểm tra bằng
+        /// ray-casting giúp cách này hoạt động cả với polygon lõm chữ L/U.
+        /// </summary>
+        private static XYZ FindInteriorPoint(
+            CurveLoop outer,
+            IList<CurveLoop> holes)
+        {
+            if (outer == null) return null;
+
+            var edges = new List<(XYZ start, XYZ end)>();
+            double minX = double.MaxValue, minY = double.MaxValue;
+            double maxX = double.MinValue, maxY = double.MinValue;
+
+            foreach (Curve curve in outer)
+            {
+                List<XYZ> points = TessellateSegment(curve);
+                for (int i = 0; i < points.Count - 1; i++)
+                {
+                    XYZ start = points[i];
+                    XYZ end = points[i + 1];
+                    double dx = end.X - start.X;
+                    double dy = end.Y - start.Y;
+                    if (dx * dx + dy * dy < 1e-16) continue;
+
+                    edges.Add((start, end));
+                    minX = Math.Min(minX, Math.Min(start.X, end.X));
+                    minY = Math.Min(minY, Math.Min(start.Y, end.Y));
+                    maxX = Math.Max(maxX, Math.Max(start.X, end.X));
+                    maxY = Math.Max(maxY, Math.Max(start.Y, end.Y));
+                }
+            }
+
+            if (edges.Count == 0) return null;
+
+            double span = Math.Max(maxX - minX, maxY - minY);
+            double baseOffset = Math.Max(span * 1e-7, 1e-7);
+            double[] offsetFactors = { 1.0, 10.0, 100.0, 1000.0 };
+
+            foreach (var edge in edges.OrderByDescending(
+                e => e.start.DistanceTo(e.end)))
+            {
+                double dx = edge.end.X - edge.start.X;
+                double dy = edge.end.Y - edge.start.Y;
+                double length2D = Math.Sqrt(dx * dx + dy * dy);
+                if (length2D < 1e-8) continue;
+
+                XYZ midpoint = new XYZ(
+                    (edge.start.X + edge.end.X) * 0.5,
+                    (edge.start.Y + edge.end.Y) * 0.5,
+                    (edge.start.Z + edge.end.Z) * 0.5);
+                XYZ normal = new XYZ(-dy / length2D, dx / length2D, 0);
+
+                foreach (double factor in offsetFactors)
+                {
+                    double offset = baseOffset * factor;
+                    foreach (double sign in new[] { 1.0, -1.0 })
+                    {
+                        XYZ candidate = midpoint + normal.Multiply(offset * sign);
+                        if (!IsPointInsideLoop(candidate, outer)) continue;
+                        if (holes != null &&
+                            holes.Any(h => IsPointInsideLoop(candidate, h)))
+                            continue;
+
+                        return candidate;
+                    }
+                }
+            }
+
+            // Fallback chỉ được dùng khi bản thân điểm trung bình đã vượt qua
+            // kiểm tra inside; không còn giả định centroid luôn nằm trong hình.
+            XYZ averagePoint = GetLoopCentroid(outer);
+            if (averagePoint != null &&
+                IsPointInsideLoop(averagePoint, outer) &&
+                (holes == null ||
+                 !holes.Any(h => IsPointInsideLoop(averagePoint, h))))
+                return averagePoint;
+
+            return null;
         }
 
         private static XYZ GetLoopCentroid(CurveLoop loop)
@@ -810,8 +920,16 @@ namespace ALADIN
                     ? Ceiling.Create(doc, loops, p.FloorTypeId, p.LevelId)
                     : Ceiling.Create(doc, loops, p.FloorTypeId, p.LevelId, slopeLine, slope);
 
-            return Floor.Create(doc, loops, p.FloorTypeId, p.LevelId,
-                                p.IsStructural, slopeLine, slope);
+            try
+            {
+                return Floor.Create(doc, loops, p.FloorTypeId, p.LevelId,
+                                    p.IsStructural, slopeLine, slope);
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException(
+                    "Không thể tạo floor piece bằng Floor.Create().", ex);
+            }
         }
 
         // ════════════════════════════════════════════════════════════════════
@@ -1040,6 +1158,26 @@ namespace ALADIN
         {
             var level = doc.GetElement(floor.LevelId) as Level;
             return (level?.Elevation ?? 0) + GetBipDouble(floor, OffsetBip(floor));
+        }
+
+        private static double GetProfileElevation(
+            IList<CurveLoop> floorLoops,
+            double fallback)
+        {
+            if (floorLoops == null) return fallback;
+
+            foreach (CurveLoop loop in floorLoops)
+            {
+                if (loop == null) continue;
+                foreach (Curve curve in loop)
+                {
+                    if (curve == null) continue;
+                    try { return curve.GetEndPoint(0).Z; }
+                    catch { }
+                }
+            }
+
+            return fallback;
         }
 
         private static Curve FlattenCurveToZ(Curve c, double z)
