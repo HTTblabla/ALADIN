@@ -103,7 +103,7 @@ namespace ALADIN
                         break;
                     case "View":
                         RibbonHelper.AddPushButton(
-                            groupMenu,
+                            ViewMenu,
                             assemblyPath,
                             button);
                         break;
@@ -235,6 +235,16 @@ namespace ALADIN
                     text: "Find Template Applied Filter",
                     commandClass: typeof(FilterUsageCheckerCommand).FullName,
                     toolTip: ".....",
+                    smallIcon: RibbonIcons.FindFilter16,
+                    largeIcon: RibbonIcons.FindFilter32),
+
+                new RibbonButtonInfo(
+                    group: "View",
+                    name: "ALADIN.WhyHidden",
+                    text: "Why Hidden",
+                    commandClass: typeof(WhyHiddenCommand).FullName,
+                    toolTip: "Chọn đối tượng, chuyển sang view cần kiểm tra rồi chạy lệnh: "
+                           + "báo nguyên nhân đối tượng bị ẩn trong view hiện hành (chỉ đọc).",
                     smallIcon: RibbonIcons.FindFilter16,
                     largeIcon: RibbonIcons.FindFilter32),
                 new RibbonButtonInfo(
