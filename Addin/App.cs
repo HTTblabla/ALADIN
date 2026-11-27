@@ -126,20 +126,6 @@ namespace ALADIN
                 }
             }
 
-            // Nút đứng riêng: Drag Tag Leader
-            RibbonHelper.AddPushButton(
-                panel,
-                assemblyPath,
-                new RibbonButtonInfo(
-                    group: "Tag",
-                    name: "ALADIN.DragTagLeader",
-                    text: "Adjust Tag",
-                    commandClass: typeof(DragTagLeaderZOnlyCommand).FullName,
-                    toolTip: "Kéo leader của Tag: đổi cao độ Z / theo điểm pick / khoảng cách X cố định; "
-                           + "góc 90° hoặc tùy chỉnh; pick liên tục nhiều tag.",
-                    smallIcon: RibbonIcons.DragTag16,
-                    largeIcon: RibbonIcons.DragTag32));
-
             return Result.Succeeded;
         }
 
