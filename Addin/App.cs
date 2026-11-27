@@ -34,14 +34,23 @@ namespace ALADIN
                 largeIcon: RibbonIcons.GroupView32,
                 smallIcon: RibbonIcons.GroupView16);
 
-            PulldownButton beamMenu =
+            PulldownButton selectMenu =
                 RibbonHelper.AddPulldownButton(
                     panel,
-                    "BeamMenu",
-                    "Beam",
-                    "Beam Tools",
-                    largeIcon: RibbonIcons.GroupBeam32,
-                    smallIcon: RibbonIcons.GroupBeam16);
+                    "SelectMenu",
+                    "Select",
+                    "Select Tools",
+                    largeIcon: RibbonIcons.GroupSelect32,
+                    smallIcon: RibbonIcons.GroupSelect16);
+
+            PulldownButton elementMenu =
+                RibbonHelper.AddPulldownButton(
+                    panel,
+                    "ElementMenu",
+                    "Element",
+                    "Element Tools",
+                    largeIcon: RibbonIcons.GroupElement32,
+                    smallIcon: RibbonIcons.GroupElement16);
 
             PulldownButton rebarMenu =
                 RibbonHelper.AddPulldownButton(
@@ -61,15 +70,6 @@ namespace ALADIN
                     largeIcon: RibbonIcons.GroupFloor32,
                     smallIcon: RibbonIcons.GroupFloor16);
 
-            PulldownButton groupMenu =
-                RibbonHelper.AddPulldownButton(
-                    panel,
-                    "GroupMenu",
-                    "Group",
-                    "Group Tools",
-                    largeIcon: RibbonIcons.GroupModel32,
-                    smallIcon: RibbonIcons.GroupModel16);
-
             PulldownButton annotationMenu =
                 RibbonHelper.AddPulldownButton(
                     panel,
@@ -83,9 +83,9 @@ namespace ALADIN
             {
                 switch (button.Group)
                 {
-                    case "Beam":
+                    case "Select":
                         RibbonHelper.AddPushButton(
-                            beamMenu,
+                            selectMenu,
                             assemblyPath,
                             button);
                         break;
@@ -104,9 +104,9 @@ namespace ALADIN
                             button);
                         break;
 
-                    case "Group":
+                    case "Element":
                         RibbonHelper.AddPushButton(
-                            groupMenu,
+                            elementMenu,
                             assemblyPath,
                             button);
                         break;
@@ -196,7 +196,7 @@ namespace ALADIN
                     largeIcon: RibbonIcons.SelectGroup32),
 
                 new RibbonButtonInfo(
-                    group: "Beam",
+                    group: "Select",
                     name: "ALADIN.SelectIntersectingBeams",
                     text: "Select Intersecting Beams",
                     commandClass: typeof(SelectIntersectingBeams).FullName,
@@ -205,7 +205,7 @@ namespace ALADIN
                     largeIcon: RibbonIcons.SelectGroup32),
 
                 new RibbonButtonInfo(
-                    group: "Beam",
+                    group: "Element",
                     name: "ALADIN.PlaceFramingSectionDetails",
                     text: "Place Framing Detail Item",
                     commandClass: typeof(PlaceFramingSectionDetails).FullName,
@@ -232,7 +232,7 @@ namespace ALADIN
                     largeIcon: RibbonIcons.Floor32_blue),
 
                 new RibbonButtonInfo(
-                    group: "Floor",
+                    group: "Element",
                     name: "ALADIN.JoinSelectedObjects",
                     text: "Join Selected Objects",
                     commandClass: typeof(JoinSelectedObjects).FullName,
@@ -278,7 +278,7 @@ namespace ALADIN
                     largeIcon: RibbonIcons.Floor32_blue),
 
                 new RibbonButtonInfo(
-                    group: "Group",
+                    group: "Select",
                     name: "ALADIN.SelectGroupOfElement",
                     text: "Select Group",
                     commandClass: typeof(SelectElementGroup).FullName,

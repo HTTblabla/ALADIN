@@ -15,6 +15,10 @@
         public const string GroupFloor32 = "ALADIN.Resources.pants.red_32.png";
         public const string GroupModel16 = "ALADIN.Resources.pants.green_16.png";
         public const string GroupModel32 = "ALADIN.Resources.pants.green_32.png";
+        public const string GroupSelect16 = "ALADIN.Resources.pants.green_16.png";
+        public const string GroupSelect32 = "ALADIN.Resources.pants.green_32.png";
+        public const string GroupElement16 = "ALADIN.Resources.pants.blue_16.png";
+        public const string GroupElement32 = "ALADIN.Resources.pants.blue_32.png";
         public const string GroupAnnotation16 = "ALADIN.Resources.pants.pink_16.png";
         public const string GroupAnnotation32 = "ALADIN.Resources.pants.pink_32.png";
 
