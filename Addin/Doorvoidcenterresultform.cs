@@ -91,8 +91,8 @@ namespace ALADIN
         public ElementId DoorId { get; }
         public double OffsetMm { get; }
 
-        public string VoidIdDisplay => VoidId.IntegerValue.ToString();
-        public string DoorIdDisplay => DoorId.IntegerValue.ToString();
+        public string VoidIdDisplay => IdUtil.Val(VoidId).ToString();
+        public string DoorIdDisplay => IdUtil.Val(DoorId).ToString();
         public string OffsetDisplay => OffsetMm.ToString("0.0");
 
         private bool _isChecked;

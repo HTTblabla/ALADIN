@@ -140,7 +140,7 @@ namespace ALADIN
                             if (framing.Category == null)
                                 continue;
 
-                            if (framing.Category.Id.IntegerValue != (int)BuiltInCategory.OST_StructuralFraming)
+                            if (IdUtil.Val(framing.Category.Id) != (int)BuiltInCategory.OST_StructuralFraming)
                                 continue;
 
                             LocationCurve lc = framing.Location as LocationCurve;

@@ -86,7 +86,7 @@ namespace ALADIN
                     else
                     {
                         TaskDialogResult confirm = TaskDialog.Show("Cảnh báo",
-                            $"Floor {tgt.Id.IntegerValue} chưa có Slope Arrow.\n\n" +
+                            $"Floor {IdUtil.Val(tgt.Id)} chưa có Slope Arrow.\n\n" +
                             "⚠ Nếu tiếp tục, sàn này sẽ bị XÓA và TẠO MỚI " +
                             "(mất tag/dimension liên kết và ElementId thay đổi).\n\nTiếp tục?",
                             TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.Cancel);
@@ -116,7 +116,7 @@ namespace ALADIN
                 catch (Exception ex)
                 {
                     failed++;
-                    errs.Add($"Floor {tgt?.Id?.IntegerValue}\nHasArrow: {hasArrow}\n" +
+                    errs.Add($"Floor {IdUtil.Val(tgt?.Id)}\nHasArrow: {hasArrow}\n" +
                         $"[{ex.GetType().Name}] {ex.Message}\n" +
                         $"@ {(ex.StackTrace ?? "").Split('\n').FirstOrDefault()?.Trim()}");
 

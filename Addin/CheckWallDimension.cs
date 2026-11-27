@@ -103,7 +103,7 @@ namespace ALADIN
                     badDims.Add(dim.Id);
 
                     sb.AppendLine(
-                        $"DIM ID: {dim.Id.IntegerValue}");
+                        $"DIM ID: {IdUtil.Val(dim.Id)}");
 
                     sb.AppendLine(
                         $"Mixed Refs: {mixedRefs}");

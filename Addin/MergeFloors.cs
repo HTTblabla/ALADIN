@@ -48,7 +48,7 @@ namespace ALADIN
             List<Floor> otherFloors = otherRefs
                 .Select(r => doc.GetElement(r) as Floor)
                 .Where(f => f != null && f.Id != baseFloor.Id)
-                .GroupBy(f => f.Id.IntegerValue).Select(g => g.First()) // loại trùng nếu click 2 lần cùng 1 sàn
+                .GroupBy(f => IdUtil.Val(f.Id)).Select(g => g.First()) // loại trùng nếu click 2 lần cùng 1 sàn
                 .ToList();
 
             if (otherFloors.Count == 0)
@@ -143,11 +143,11 @@ namespace ALADIN
                 return Result.Failed;
             }
 
-            string resultMsg = $"✅ Đã gộp {mergedFloors.Count} sàn vào Floor {baseFloor.Id.IntegerValue} " +
+            string resultMsg = $"✅ Đã gộp {mergedFloors.Count} sàn vào Floor {IdUtil.Val(baseFloor.Id)} " +
                 "(giữ nguyên Id, Type, Level và Span Direction của sàn gốc).";
             if (skippedFloors.Count > 0)
                 resultMsg += "\n\n⚠ Bỏ qua (không chạm biên, vẫn giữ nguyên):\n" +
-                    string.Join(", ", skippedFloors.Select(f => f.Id.IntegerValue));
+                    string.Join(", ", skippedFloors.Select(f => IdUtil.Val(f.Id)));
             TaskDialog.Show("Gộp Sàn — Hoàn tất", resultMsg);
             return Result.Succeeded;
         }
@@ -597,7 +597,7 @@ namespace ALADIN
                             if (loops.Count > 0) return loops;
                         }
             }
-            throw new InvalidOperationException($"Không lấy được profile của sàn {floor.Id.IntegerValue}.");
+            throw new InvalidOperationException($"Không lấy được profile của sàn {IdUtil.Val(floor.Id)}.");
         }
 
         private Sketch GetFloorSketch(Document doc, Floor floor)

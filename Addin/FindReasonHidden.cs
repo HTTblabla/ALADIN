@@ -422,14 +422,7 @@ namespace ALADIN
                 : $"{cat}: {name}  (Id {IdStr(e.Id)})";
         }
 
-        // ElementId.IntegerValue bị bỏ từ Revit 2024 (→ Value, long). Dùng reflection để
-        // một bản build chạy được 2022-2025.
-        private static string IdStr(ElementId id)
-        {
-            var p = typeof(ElementId).GetProperty("Value")
-                    ?? typeof(ElementId).GetProperty("IntegerValue");
-            return p?.GetValue(id)?.ToString() ?? "?";
-        }
+        private static string IdStr(ElementId id) => id == null ? "?" : IdUtil.Val(id).ToString();
 
         // ── Cache đối tượng giữa các lần chạy / giữa các view ────────────────
 

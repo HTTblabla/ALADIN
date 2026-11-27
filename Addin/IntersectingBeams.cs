@@ -212,7 +212,7 @@ namespace ALADIN
             Element elem)
         {
             return elem.Category != null
-                && elem.Category.Id.IntegerValue
+                && IdUtil.Val(elem.Category.Id)
                 == (int)BuiltInCategory
                 .OST_StructuralFraming;
         }

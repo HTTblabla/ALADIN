@@ -125,7 +125,7 @@ namespace ALADIN
                 mainDebugEntries.Add(new RebarDebugEntry
                 {
                     RebarNumber = GetRebarNumber(d.Rebar),
-                    ElementId = d.Rebar.Id.IntegerValue.ToString(),
+                    ElementId = IdUtil.Val(d.Rebar.Id).ToString(),
                     RowKey = d.RowKey,
                     MinLocalX = Math.Round(d.MinLocalX * 304.8, 1).ToString("F1") + " mm",
                     MaxLocalX = Math.Round(d.MaxLocalX * 304.8, 1).ToString("F1") + " mm",
@@ -142,7 +142,7 @@ namespace ALADIN
                 supportDebugEntries.Add(new RebarDebugEntry
                 {
                     RebarNumber = GetRebarNumber(d.Rebar),
-                    ElementId = d.Rebar.Id.IntegerValue.ToString(),
+                    ElementId = IdUtil.Val(d.Rebar.Id).ToString(),
                     RowKey = d.RowKey,
                     MinLocalX = Math.Round(d.MinLocalX * 304.8, 1).ToString("F1") + " mm",
                     MaxLocalX = Math.Round(d.MaxLocalX * 304.8, 1).ToString("F1") + " mm",
@@ -196,7 +196,7 @@ namespace ALADIN
         {
             ElementId typeId = rebar.GetTypeId();
             if (typeId == null || typeId == ElementId.InvalidElementId) return string.Empty;
-            return typeId.IntegerValue.ToString(CultureInfo.InvariantCulture);
+            return IdUtil.Val(typeId).ToString(CultureInfo.InvariantCulture);
         }
 
         private static string GetDiameterLabel(Document document, Rebar rebar)
@@ -204,7 +204,7 @@ namespace ALADIN
             ElementId typeId = rebar.GetTypeId();
             if (typeId == null || typeId == ElementId.InvalidElementId) return "Unknown";
             RebarBarType barType = document.GetElement(typeId) as RebarBarType;
-            if (barType == null) return typeId.IntegerValue.ToString(CultureInfo.InvariantCulture);
+            if (barType == null) return IdUtil.Val(typeId).ToString(CultureInfo.InvariantCulture);
             Parameter diamParam = barType.get_Parameter(BuiltInParameter.REBAR_BAR_DIAMETER);
             if (diamParam != null)
             {

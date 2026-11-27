@@ -146,7 +146,7 @@ namespace ALADIN
                     Element elem = doc.GetElement(r.ElementId);
                     if (elem == null) continue;
 
-                    int catId = elem.Category?.Id.IntegerValue ?? 0;
+                    int catId = (int)IdUtil.Val(elem.Category?.Id);
                     if (catId == (int)BuiltInCategory.OST_StructuralColumns)
                     {
                         if (elem is FamilyInstance col) pickedCols.Add(col);
@@ -941,8 +941,8 @@ namespace ALADIN
             return pool;
         }
 
-        private static readonly Dictionary<int, List<string>> _beamRefPlaneNameCache =
-            new Dictionary<int, List<string>>();
+        private static readonly Dictionary<long, List<string>> _beamRefPlaneNameCache =
+            new Dictionary<long, List<string>>();
 
         private List<string> GetFamilyReferencePlaneNames(
             Document doc,
@@ -951,7 +951,7 @@ namespace ALADIN
             Family family = beam.Symbol?.Family;
             if (family == null) return new List<string>();
 
-            int key = family.Id.IntegerValue;
+            long key = IdUtil.Val(family.Id);
             if (_beamRefPlaneNameCache.TryGetValue(key, out List<string> cached))
                 return cached;
 
@@ -1240,14 +1240,14 @@ namespace ALADIN
     public class StructuralColumnSelectionFilter : ISelectionFilter
     {
         public bool AllowElement(Element elem)
-            => elem.Category?.Id.IntegerValue == (int)BuiltInCategory.OST_StructuralColumns;
+            => IdUtil.Val(elem.Category?.Id) == (int)BuiltInCategory.OST_StructuralColumns;
         public bool AllowReference(Reference reference, XYZ position) => false;
     }
 
     public class StructuralFramingSelectionFilter : ISelectionFilter
     {
         public bool AllowElement(Element elem)
-            => elem.Category?.Id.IntegerValue == (int)BuiltInCategory.OST_StructuralFraming;
+            => IdUtil.Val(elem.Category?.Id) == (int)BuiltInCategory.OST_StructuralFraming;
         public bool AllowReference(Reference r, XYZ p) => false;
     }
 
@@ -1256,7 +1256,7 @@ namespace ALADIN
     {
         public bool AllowElement(Element elem)
         {
-            int catId = elem.Category?.Id.IntegerValue ?? 0;
+            int catId = (int)IdUtil.Val(elem.Category?.Id);
             return catId == (int)BuiltInCategory.OST_StructuralColumns
                 || catId == (int)BuiltInCategory.OST_StructuralFraming;
         }

@@ -410,15 +410,15 @@ namespace ALADIN
         }
 
         // Cache theo Family.Id: tên mọi reference plane trong family (đọc 1 lần qua EditFamily).
-        private static readonly Dictionary<int, List<string>> _refPlaneNameCache =
-            new Dictionary<int, List<string>>();
+        private static readonly Dictionary<long, List<string>> _refPlaneNameCache =
+            new Dictionary<long, List<string>>();
 
         private static List<string> GetFamilyReferencePlaneNames(Document doc, FamilyInstance fi)
         {
             Family fam = fi.Symbol?.Family;
             if (fam == null) return new List<string>();
 
-            int key = fam.Id.IntegerValue;
+            long key = IdUtil.Val(fam.Id);
             if (_refPlaneNameCache.TryGetValue(key, out List<string> cached)) return cached;
 
             var names = new List<string>();

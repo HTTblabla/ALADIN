@@ -48,7 +48,7 @@ namespace ALADIN
                     Element e = doc.GetElement(r);
 
                     lines.Add(
-                        $"{e.Id.IntegerValue} - {e.Category?.Name}");
+                        $"{IdUtil.Val(e.Id)} - {e.Category?.Name}");
                 }
 
                 TaskDialog.Show(
@@ -98,7 +98,7 @@ namespace ALADIN
 
             // Beam
             if (elem.Category != null &&
-                elem.Category.Id.IntegerValue ==
+                IdUtil.Val(elem.Category.Id) ==
                 (int)BuiltInCategory.OST_StructuralFraming)
             {
                 return AllowBeam;
@@ -106,7 +106,7 @@ namespace ALADIN
 
             // Column
             if (elem.Category != null &&
-                elem.Category.Id.IntegerValue ==
+                IdUtil.Val(elem.Category.Id) ==
                 (int)BuiltInCategory.OST_StructuralColumns)
             {
                 return AllowColumn;

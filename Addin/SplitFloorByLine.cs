@@ -155,7 +155,7 @@ namespace ALADIN
 
                     foreach (var floor in floors)
                     {
-                        string floorTag = $"{(floor is Ceiling ? "Ceiling" : "Floor")} {floor.Id.IntegerValue}";
+                        string floorTag = $"{(floor is Ceiling ? "Ceiling" : "Floor")} {IdUtil.Val(floor.Id)}";
                         try
                         {
                             // ── STEP 3: Lấy profile ──────────────────────────
@@ -337,7 +337,7 @@ namespace ALADIN
                     }
                     catch (Exception ex)
                     {
-                        arrowErrors.Add($"{f.Id.IntegerValue}: {ex.Message}");
+                        arrowErrors.Add($"{IdUtil.Val(f.Id)}: {ex.Message}");
                     }
                 }
 
@@ -360,7 +360,7 @@ namespace ALADIN
             Sketch sketch = GetFloorSketch(floor, doc);
             if (sketch == null)
                 throw new InvalidOperationException(
-                    $"Không lấy được Sketch của element {floor.Id.IntegerValue}.");
+                    $"Không lấy được Sketch của element {IdUtil.Val(floor.Id)}.");
 
             var ses = new SketchEditScope(doc, "Reshape Sketch");
             try
@@ -439,7 +439,7 @@ namespace ALADIN
             IList<CurveLoop> loops = GetFloorProfileFromSketch(flatFloor, doc);
             if (loops == null || loops.Count == 0)
                 throw new InvalidOperationException(
-                    $"Không lấy được profile của element {flatFloor.Id.IntegerValue}.");
+                    $"Không lấy được profile của element {IdUtil.Val(flatFloor.Id)}.");
 
             XYZ tail = new XYZ(slopeSnap.TailPoint.X, slopeSnap.TailPoint.Y, 0);
             XYZ head = new XYZ(slopeSnap.HeadPoint.X, slopeSnap.HeadPoint.Y, 0);
@@ -478,12 +478,12 @@ namespace ALADIN
             Sketch sketch = GetFloorSketch(floor, doc);
             if (sketch == null)
                 throw new InvalidOperationException(
-                    $"Không lấy được Sketch của element {floor.Id.IntegerValue}.");
+                    $"Không lấy được Sketch của element {IdUtil.Val(floor.Id)}.");
 
             ModelCurve arrow = FindSlopeArrow(floor, doc);
             if (arrow == null)
                 throw new InvalidOperationException(
-                    $"Không tìm thấy slope arrow trong element {floor.Id.IntegerValue}.");
+                    $"Không tìm thấy slope arrow trong element {IdUtil.Val(floor.Id)}.");
 
             IList<CurveLoop> boundaryLoops = GetFloorProfileFromSketch(floor, doc);
             XYZ center = GetFloorCenterXY(floor);
