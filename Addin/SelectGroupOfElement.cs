@@ -8,6 +8,13 @@ using System.Linq;
 
 namespace ALADIN
 {
+    /// <summary>
+    /// Chọn Group chứa các đối tượng đang chọn (hoặc đối tượng được pick).
+    /// - Đối tượng là Group sẵn: giữ nguyên Group đó.
+    /// - Đối tượng nằm trong Group (model / detail / attached detail): chọn Group chứa nó.
+    /// - Đối tượng không thuộc Group nào: bỏ qua. Nếu không có đối tượng nào thuộc Group
+    ///   thì giữ nguyên selection hiện tại và báo cho người dùng.
+    /// </summary>
     [Transaction(TransactionMode.Manual)]
     public class SelectElementGroup : IExternalCommand
     {
@@ -19,66 +26,68 @@ namespace ALADIN
 
             try
             {
-                Element pickedElement = null;
+                var source = new List<Element>();
 
-                // Kiểm tra xem user đã chọn element nào chưa
-                ICollection<ElementId> currentSelection = uiDoc.Selection.GetElementIds();
-
-                if (currentSelection.Count != 0)
+                foreach (ElementId id in uiDoc.Selection.GetElementIds())
                 {
-                    List<ElementId> groupIds = new List<ElementId>();
-
-                    foreach (ElementId id in currentSelection)
-                    {
-                        Element el = doc.GetElement(id);
-                        if (el.GroupId != ElementId.InvalidElementId)
-                            groupIds.Add(el.GroupId);
-                    }
-
-                    // Loại trùng
-                    groupIds = groupIds.Distinct().ToList();
-
-                    // Select tất cả group
-                    uiDoc.Selection.SetElementIds(groupIds);
-                    return Result.Succeeded;
+                    Element el = doc.GetElement(id);
+                    if (el != null) source.Add(el);
                 }
-                else
+
+                if (source.Count == 0)
                 {
-                    // Chưa chọn gì  => yêu cầu pick
+                    // Chưa chọn gì => yêu cầu pick
                     Reference pickedRef = uiDoc.Selection.PickObject(
                         ObjectType.Element,
                         "Chọn một đối tượng để tìm Group chứa nó");
 
-                    pickedElement = doc.GetElement(pickedRef);
+                    Element picked = doc.GetElement(pickedRef);
+                    if (picked == null)
+                    {
+                        message = "Không tìm thấy đối tượng.";
+                        return Result.Failed;
+                    }
+                    source.Add(picked);
                 }
 
-                if (pickedElement == null)
+                var groupIds = new List<ElementId>();
+                int notInGroup = 0;
+
+                foreach (Element el in source)
                 {
-                    message = "Không tìm thấy đối tượng.";
-                    return Result.Failed;
+                    if (el is Group)
+                    {
+                        // Bản thân là Group (Revit thường chọn nguyên Group khi click vào thành viên).
+                        groupIds.Add(el.Id);
+                    }
+                    else if (el.GroupId != null && el.GroupId != ElementId.InvalidElementId)
+                    {
+                        groupIds.Add(el.GroupId);
+                    }
+                    else
+                    {
+                        notInGroup++;
+                    }
                 }
 
-                // Kiểm tra element có thuộc Group không
-                ElementId groupId = pickedElement.GroupId;
+                groupIds = groupIds.Distinct().ToList();
 
-                if (groupId == ElementId.InvalidElementId)
+                if (groupIds.Count == 0)
+                {
+                    // Giữ nguyên selection hiện tại, chỉ báo kết quả.
+                    TaskDialog.Show("Thông báo", source.Count == 1
+                        ? $"Đối tượng (Id: {source[0].Id}) không thuộc Group nào."
+                        : $"Không có đối tượng nào trong {source.Count} đối tượng đã chọn thuộc Group.");
+                    return Result.Cancelled;
+                }
+
+                uiDoc.Selection.SetElementIds(groupIds);
+
+                if (notInGroup > 0)
                 {
                     TaskDialog.Show("Thông báo",
-                        $"Đối tượng \"{pickedElement.Name}\" (Id: {pickedElement.Id})\nkhông thuộc bất kỳ Group nào.");
-                    return Result.Succeeded;
+                        $"Đã chọn {groupIds.Count} Group.\n{notInGroup} đối tượng không thuộc Group nào nên bị bỏ qua.");
                 }
-
-                // Lấy Group element
-                Group group = doc.GetElement(groupId) as Group;
-                if (group == null)
-                {
-                    message = "Không thể lấy thông tin Group.";
-                    return Result.Failed;
-                }
-
-                // Select Group và zoom vào
-                uiDoc.Selection.SetElementIds(new List<ElementId> { group.Id });
-                //uiDoc.ShowElements(group.Id);
 
                 return Result.Succeeded;
             }
